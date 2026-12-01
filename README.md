@@ -14,6 +14,8 @@
   <a href="https://github.com/u6610909/QoL-notch/releases/latest"><img src="https://img.shields.io/github/v/release/u6610909/QoL-notch?label=Download&style=for-the-badge&color=0A84FF" alt="Download"></a>
   <img src="https://img.shields.io/badge/macOS-14%2B-black?style=for-the-badge&logo=apple" alt="macOS 14+">
   <img src="https://img.shields.io/github/license/u6610909/QoL-notch?style=for-the-badge&color=333" alt="MIT License">
+  <a href="https://github.com/u6610909/QoL-notch/stargazers"><img src="https://img.shields.io/github/stars/u6610909/QoL-notch?style=for-the-badge&color=f5c518" alt="GitHub stars"></a>
+  <a href="CONTRIBUTING.md"><img src="https://img.shields.io/badge/PRs-welcome-30d158?style=for-the-badge" alt="PRs welcome"></a>
 </p>
 
 <p align="center">
@@ -83,9 +85,31 @@ Run the tests with `swift test`. The logo and app icon are drawn from numbers in
 
 The first time you press Start in Voice Follow, macOS asks for microphone and speech recognition access.
 
+## Roadmap
+
+Help wanted on any of these. Comment on the issue to claim it.
+
+- [ ] Translations of the app (Thai, Japanese, Chinese, Spanish…)
+- [ ] Notarized builds, so there's no security warning on first open
+- [ ] Homebrew cask: `brew install --cask qol-notch`
+- [ ] More island tools: weather details, a pomodoro, a battery widget for AirPods
+- [ ] A cloned-voice teleprompter rehearsal mode
+
 ## Contributing
 
-Issues and pull requests are welcome. If QoL Notch is useful to you, a ⭐ helps other people find it.
+First-time contributors are very welcome, whether it's a typo, a translation or a new island tool.
+
+1. Read [CONTRIBUTING.md](CONTRIBUTING.md): build in 5 minutes with `swift build`.
+2. Pick a [good first issue](https://github.com/u6610909/QoL-notch/labels/good%20first%20issue).
+3. Open a pull request. CI runs the build and tests for you.
+
+Questions, ideas or a theme you made? Share them in [Discussions](https://github.com/u6610909/QoL-notch/discussions).
+
+## Support the project
+
+If QoL Notch is useful to you, **a ⭐ on GitHub** is the best way to help other people find it.
+
+[![Star History Chart](https://api.star-history.com/svg?repos=u6610909/QoL-notch&type=Date)](https://star-history.com/#u6610909/QoL-notch&Date)
 
 ## License
 
