@@ -1,4 +1,5 @@
 import SwiftUI
+import Carbon.HIToolbox
 
 /// Settings for the island itself: how it looks, what Home shows, and which tools sit by the notch.
 struct IslandSettingsView: View {
@@ -25,6 +26,10 @@ struct IslandSettingsView: View {
     @AppStorage(IslandFeature.shelfOnDrag.rawValue) private var shelfOnDrag = true
     @AppStorage(IslandFeature.lockScreenLargeCover.rawValue) private var largeCover = true
     @State private var city = WeatherModule.shared.city
+    @State private var shortcut = IslandShortcut()
+    @State private var recordingShortcut = false
+    @State private var shortcutMonitor: Any?
+    @ObservedObject private var globalShortcut = GlobalIslandShortcut.shared
 
     var body: some View {
         Form {
@@ -129,6 +134,28 @@ struct IslandSettingsView: View {
                 Text("The notch widens for a moment to tell you something, then settles back. It never interrupts while you are reading a script or typing.")
             }
 
+            Section {
+                Toggle("Open the island with a global shortcut", isOn: $shortcut.enabled)
+                HStack {
+                    Text("Keyboard shortcut")
+                    Spacer()
+                    Button(recordingShortcut ? "Press a shortcut…" : shortcut.display) {
+                        recordingShortcut ? stopRecordingShortcut() : startRecordingShortcut()
+                    }
+                    .disabled(!shortcut.enabled)
+                }
+                Picker("Open tab", selection: $shortcut.tab) {
+                    ForEach(IslandTab.allCases) { tab in
+                        Label(tab.title, systemImage: tab.icon).tag(tab)
+                    }
+                }
+                if let error = globalShortcut.errorMessage {
+                    Text(error).font(.callout).foregroundStyle(.red)
+                }
+            } header: { Text("Global shortcut") } footer: {
+                Text("Works while another app is active. Use at least ⌘, ⌃ or ⌥; press Esc while recording to cancel.")
+            }
+
             Section("Tools") {
                 Toggle("Show the cover as a spinning record", isOn: $vinyl)
                 Toggle("Show the tonearm on the record", isOn: $tonearm)
@@ -160,6 +187,44 @@ struct IslandSettingsView: View {
         }
         .formStyle(.grouped)
         .onChange(of: weather.city) { _, _ in weather.refreshIfNeeded() }
+        .onChange(of: shortcut) { _, newValue in
+            newValue.save()
+            globalShortcut.reload()
+        }
+        .onDisappear { stopRecordingShortcut() }
+    }
+
+    private func startRecordingShortcut() {
+        stopRecordingShortcut()
+        recordingShortcut = true
+        shortcutMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            if event.keyCode == UInt16(kVK_Escape) {
+                stopRecordingShortcut()
+                return nil
+            }
+            let modifiers = IslandShortcut.carbonModifiers(from: event.modifierFlags)
+            guard IslandShortcut(
+                enabled: true,
+                keyCode: UInt32(event.keyCode),
+                modifiers: modifiers,
+                label: "",
+                tab: .home
+            ).hasRequiredModifier else {
+                NSSound.beep()
+                return nil
+            }
+            shortcut.keyCode = UInt32(event.keyCode)
+            shortcut.modifiers = modifiers
+            shortcut.label = IslandShortcut.keyLabel(for: event)
+            stopRecordingShortcut()
+            return nil
+        }
+    }
+
+    private func stopRecordingShortcut() {
+        if let shortcutMonitor { NSEvent.removeMonitor(shortcutMonitor) }
+        shortcutMonitor = nil
+        recordingShortcut = false
     }
 
     private func order(first: Bool, last: Bool, name: String, move: @escaping (Int) -> Void) -> some View {

@@ -128,6 +128,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         panelController = PanelController(model: model)
+        GlobalIslandShortcut.shared.start()
         LockScreenMusic.shared.start()
         // The notch's own events: a meeting about to start.
         CalendarModule.shared.startReminders()
