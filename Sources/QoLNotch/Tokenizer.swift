@@ -15,6 +15,28 @@ struct Word: Identifiable {
     let speaker: String?
     /// True for the first word of a speaker's turn.
     let speakerStart: Bool
+    /// True for inline bracketed stage directions like "[pause]" shown to the reader but not spoken.
+    let isCue: Bool
+
+    init(
+        id: Int,
+        text: String,
+        norm: String,
+        paragraphStart: Bool,
+        glue: Bool,
+        speaker: String?,
+        speakerStart: Bool,
+        isCue: Bool = false
+    ) {
+        self.id = id
+        self.text = text
+        self.norm = norm
+        self.paragraphStart = paragraphStart
+        self.glue = glue
+        self.speaker = speaker
+        self.speakerStart = speakerStart
+        self.isCue = isCue
+    }
 }
 
 enum Tokenizer {
@@ -63,6 +85,38 @@ enum Tokenizer {
         return (cleaned, String(rest))
     }
 
+    /// Splits a single line into plain-text runs and inline bracketed stage directions `[...]`.
+    /// Requires non-empty trimmed inner text and a matching closing `]` on the same line.
+    static func splitLineSegments(_ line: String) -> [(text: String, isCue: Bool)] {
+        var segments: [(text: String, isCue: Bool)] = []
+        var plainStart = line.startIndex
+        var cursor = line.startIndex
+
+        while cursor < line.endIndex {
+            guard line[cursor] == "[" else {
+                cursor = line.index(after: cursor)
+                continue
+            }
+            let afterOpen = line.index(after: cursor)
+            guard let close = line[afterOpen...].firstIndex(of: "]") else {
+                break
+            }
+            let inner = line[afterOpen..<close].trimmingCharacters(in: .whitespaces)
+            if !inner.isEmpty {
+                if plainStart < cursor {
+                    segments.append((String(line[plainStart..<cursor]), false))
+                }
+                segments.append((String(line[cursor...close]), true))
+                plainStart = line.index(after: close)
+            }
+            cursor = line.index(after: close)
+        }
+        if plainStart < line.endIndex {
+            segments.append((String(line[plainStart..<line.endIndex]), false))
+        }
+        return segments
+    }
+
     static func tokenize(_ text: String) -> [Word] {
         var result: [Word] = []
         var pendingBreak = false
@@ -75,27 +129,46 @@ enum Tokenizer {
                 pendingBreak = !result.isEmpty
                 line = tag.rest
             }
-            let chunks = line.split(whereSeparator: { $0 == " " || $0 == "\t" })
-            if chunks.isEmpty {
-                if !speakerPending { pendingBreak = !result.isEmpty }
-                continue
-            }
-            for chunk in chunks {
-                let raw = String(chunk)
-                let parts = containsThai(raw) ? segment(raw) : [raw]
-                for (k, part) in parts.enumerated() {
+            var emittedOnLine = false
+            for segment in splitLineSegments(line) {
+                if segment.isCue {
                     result.append(Word(
                         id: result.count,
-                        text: part,
-                        norm: normalize(part),
-                        paragraphStart: pendingBreak && k == 0,
-                        glue: k > 0,
+                        text: segment.text,
+                        norm: "",
+                        paragraphStart: pendingBreak,
+                        glue: false,
                         speaker: speaker,
-                        speakerStart: speakerPending && k == 0
+                        speakerStart: speakerPending,
+                        isCue: true
                     ))
+                    pendingBreak = false
+                    speakerPending = false
+                    emittedOnLine = true
+                    continue
                 }
-                pendingBreak = false
-                speakerPending = false
+                let chunks = segment.text.split(whereSeparator: { $0 == " " || $0 == "\t" })
+                for chunk in chunks {
+                    let raw = String(chunk)
+                    let parts = containsThai(raw) ? self.segment(raw) : [raw]
+                    for (k, part) in parts.enumerated() {
+                        result.append(Word(
+                            id: result.count,
+                            text: part,
+                            norm: normalize(part),
+                            paragraphStart: pendingBreak && k == 0,
+                            glue: k > 0,
+                            speaker: speaker,
+                            speakerStart: speakerPending && k == 0
+                        ))
+                    }
+                    pendingBreak = false
+                    speakerPending = false
+                    emittedOnLine = true
+                }
+            }
+            if !emittedOnLine && !speakerPending {
+                pendingBreak = !result.isEmpty
             }
         }
         return result

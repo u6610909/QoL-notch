@@ -53,18 +53,51 @@ struct VinylArtwork: View {
             let angle = box.spin.advance(to: context.date, playing: media.isPlaying, instant: reduceMotion)
             let progress = media.duration > 0 ? media.position(at: context.date) / media.duration : 0
             ZStack {
-                Circle().fill(Color(white: 0.07))
-                ForEach(0..<4, id: \.self) { ring in
-                    Circle().strokeBorder(Color.white.opacity(0.07), lineWidth: 0.6)
-                        .padding(size * (0.05 + 0.045 * CGFloat(ring)))
+                Circle().fill(Color(white: 0.065))
+                ForEach(0..<5, id: \.self) { ring in
+                    Circle()
+                        .strokeBorder(Color.white.opacity(ring.isMultiple(of: 2) ? 0.08 : 0.045), lineWidth: 0.55)
+                        .padding(size * (0.045 + 0.036 * CGFloat(ring)))
                 }
                 label
                     .frame(width: size * 0.56, height: size * 0.56)
                     .clipShape(Circle())
-                Circle().fill(Color(white: 0.07)).frame(width: size * 0.07, height: size * 0.07)
+                    .overlay(Circle().strokeBorder(Color.black.opacity(0.45), lineWidth: 0.75))
+                Circle().fill(Color(white: 0.07))
+                    .overlay(Circle().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.5))
+                    .frame(width: size * 0.075, height: size * 0.075)
             }
             .rotationEffect(.degrees(angle))
-            .overlay(Circle().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.5))
+            // Stationary lacquered-vinyl sheen: stays fixed to the room light while the grooves spin underneath.
+            .overlay {
+                ZStack {
+                    AngularGradient(
+                        stops: [
+                            .init(color: .white.opacity(0.0), location: 0.00),
+                            .init(color: .white.opacity(0.18), location: 0.11),
+                            .init(color: .white.opacity(0.0), location: 0.24),
+                            .init(color: .white.opacity(0.0), location: 0.50),
+                            .init(color: .white.opacity(0.16), location: 0.61),
+                            .init(color: .white.opacity(0.0), location: 0.74),
+                            .init(color: .white.opacity(0.0), location: 1.00),
+                        ],
+                        center: .center
+                    )
+                    .clipShape(Circle())
+                    .mask {
+                        Circle()
+                            .strokeBorder(Color.white, lineWidth: size * 0.22)
+                    }
+                    LinearGradient(
+                        colors: [.white.opacity(0.08), .clear, .white.opacity(0.03)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                    .clipShape(Circle())
+                }
+                .allowsHitTesting(false)
+            }
+            .overlay(Circle().strokeBorder(Color.white.opacity(0.2), lineWidth: 0.5))
             .overlay {
                 if showArm {
                     // The slow inward tracking moves with the timeline; only lifting and dropping animate.
@@ -243,23 +276,27 @@ enum ClockStyle: String, CaseIterable, Identifiable {
 
 struct ClockWidget: View {
     @Environment(\.islandPalette) private var look
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("clockStyle") private var style = ClockStyle.plain
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { context in
-            VStack(spacing: 2) {
-                Text(context.date.formatted(date: .omitted, time: .shortened))
+            let time = context.date.formatted(date: .omitted, time: .shortened)
+            VStack(spacing: 3) {
+                Text(time)
                     .font(.system(size: 30, weight: .semibold, design: style.design))
                     .monospacedDigit()
                     .foregroundStyle(style == .mono ? look.accent : look.text)
-                    .contentTransition(.numericText())
-                    .animation(IslandMotion.quick, value: context.date.formatted(date: .omitted, time: .shortened))
+                    .contentTransition(reduceMotion ? .identity : .numericText())
+                    .animation(reduceMotion ? IslandMotion.reduced : IslandMotion.quick, value: time)
                     .minimumScaleFactor(0.6)
                     .lineLimit(1)
                 Text(context.date.formatted(.dateTime.weekday(.wide)))
-                    .font(look.font(10.5, .medium)).foregroundStyle(look.secondary)
+                    .font(look.font(10.5, .medium))
+                    .foregroundStyle(look.secondary)
             }
-            .padding(.horizontal, 6)
+            .padding(.horizontal, 2)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 }
@@ -314,49 +351,98 @@ struct AppsTab: View {
                              button: "Add Apps") { launcher.pick() }
                     .padding(.horizontal, 10)
             } else {
-                Group {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 14) {
-                            ForEach(launcher.apps, id: \.self) { url in
-                                Button {
-                                    NSWorkspace.shared.openApplication(at: url, configuration: .init())
-                                    IslandState.shared.collapse()
-                                } label: {
-                                    VStack(spacing: 3) {
-                                        Image(nsImage: NSWorkspace.shared.icon(forFile: url.path))
-                                            .resizable().frame(width: 46, height: 46)
-                                        Text(url.deletingPathExtension().lastPathComponent)
-                                            .font(look.font(10)).foregroundStyle(look.secondary)
-                                            .lineLimit(1).frame(width: 60)
-                                    }
-                                }
-                                .buttonStyle(.plain)
-                                .contextMenu { Button("Remove") { launcher.remove(url) } }
-                                .help("Open \(url.deletingPathExtension().lastPathComponent). Right-click to remove.")
-                            }
-                            Button { launcher.pick() } label: {
-                                Image(systemName: "plus")
-                                    .font(.system(size: 16, weight: .semibold))
-                                    .foregroundStyle(look.secondary)
-                                    .frame(width: 46, height: 46)
-                                    .background(RoundedRectangle(cornerRadius: 11, style: .continuous)
-                                        .strokeBorder(look.secondary.opacity(0.5), style: StrokeStyle(lineWidth: 1, dash: [3, 3])))
-                                    .padding(.bottom, 16)
-                            }
-                            .buttonStyle(.plain)
-                            .help("Add apps")
-                            .accessibilityLabel("Add apps")
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 10) {
+                        ForEach(launcher.apps, id: \.self) { url in
+                            AppLauncherTile(url: url) { launcher.remove(url) }
                         }
-                        .frame(maxHeight: .infinity)
+                        AddAppTile { launcher.pick() }
                     }
-                    // The row runs out under a fade to near the island's edge; at rest it starts at the usual 14 pt.
-                    .contentMargins(.horizontal, 10, for: .scrollContent)
-                    .fadedEdges()
+                    .frame(maxHeight: .infinity)
                 }
+                // The row runs out under a fade to near the island's edge; at rest it starts at the usual 14 pt.
+                .contentMargins(.horizontal, 10, for: .scrollContent)
+                .fadedEdges()
             }
         }
         .padding(.horizontal, 4)
         .padding(.bottom, 12)
+    }
+}
+
+private struct AppLauncherTile: View {
+    @Environment(\.islandPalette) private var look
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let url: URL
+    let onRemove: () -> Void
+    @State private var hovering = false
+
+    private var name: String { url.deletingPathExtension().lastPathComponent }
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        Button {
+            NSWorkspace.shared.openApplication(at: url, configuration: .init())
+            IslandState.shared.collapse()
+        } label: {
+            VStack(spacing: 4) {
+                Image(nsImage: NSWorkspace.shared.icon(forFile: url.path))
+                    .resizable()
+                    .frame(width: 44, height: 44)
+                    .scaleEffect(hovering && !reduceMotion ? 1.07 : 1)
+                Text(name)
+                    .font(look.font(10, hovering ? .medium : .regular))
+                    .foregroundStyle(hovering ? look.text : look.secondary)
+                    .lineLimit(1)
+                    .frame(width: 60)
+            }
+            .padding(.horizontal, 4)
+            .padding(.vertical, 6)
+            .background(shape.fill(look.text.opacity(hovering ? 0.08 : 0)))
+            .overlay(shape.strokeBorder(look.text.opacity(hovering ? 0.14 : 0), lineWidth: 0.5))
+            .contentShape(shape)
+        }
+        .buttonStyle(IslandPressStyle(highlight: false))
+        .animation(reduceMotion ? IslandMotion.reduced : IslandMotion.hover, value: hovering)
+        .onHover { hovering = $0 }
+        .contextMenu { Button("Remove") { onRemove() } }
+        .help("Open \(name). Right-click to remove.")
+    }
+}
+
+private struct AddAppTile: View {
+    @Environment(\.islandPalette) private var look
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        let box = RoundedRectangle(cornerRadius: 11, style: .continuous)
+        Button(action: action) {
+            VStack(spacing: 4) {
+                Image(systemName: "plus")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(hovering ? look.text : look.secondary)
+                    .frame(width: 44, height: 44)
+                    .background(box.fill(look.text.opacity(hovering ? 0.08 : 0.02)))
+                    .overlay(box.strokeBorder(hovering ? look.accent.opacity(0.85) : look.secondary.opacity(0.45),
+                                              style: StrokeStyle(lineWidth: 1, dash: [3, 3])))
+                Text("Add")
+                    .font(look.font(10, .medium))
+                    .foregroundStyle(hovering ? look.text : look.secondary.opacity(0.8))
+                    .lineLimit(1)
+                    .frame(width: 60)
+            }
+            .padding(.horizontal, 4)
+            .padding(.vertical, 6)
+            .contentShape(shape)
+        }
+        .buttonStyle(IslandPressStyle(highlight: false))
+        .animation(reduceMotion ? IslandMotion.reduced : IslandMotion.hover, value: hovering)
+        .onHover { hovering = $0 }
+        .help("Add apps")
+        .accessibilityLabel("Add apps")
     }
 }
 
@@ -491,26 +577,36 @@ private struct NowPlayingView: View {
                         .clipped()
                 }
             }
-            Color.black.opacity(media.artwork == nil ? 1 : 0.35)
+            LinearGradient(
+                colors: [Color.black.opacity(media.artwork == nil ? 1 : 0.25),
+                         Color.black.opacity(media.artwork == nil ? 1 : 0.55)],
+                startPoint: .top,
+                endPoint: .bottom
+            )
 
-            VStack(spacing: 14) {
+            VStack(spacing: 18) {
                 TimelineView(.periodic(from: .now, by: 1)) { context in
-                    VStack(spacing: 0) {
+                    VStack(spacing: 2) {
                         Text(context.date.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated)))
-                            .font(.system(size: 20, weight: .semibold, design: .serif))
+                            .font(.system(size: 19, weight: .medium, design: .serif))
+                            .foregroundStyle(.white.opacity(0.76))
                         Text(context.date.formatted(date: .omitted, time: .shortened))
                             .font(.system(size: 96, weight: .semibold, design: .serif))
                             .monospacedDigit()
+                            .foregroundStyle(.white.opacity(0.95))
                     }
-                    .foregroundStyle(.white.opacity(0.92))
                 }
                 Artwork(size: 300)
-                    .shadow(color: .black.opacity(0.45), radius: 30, y: 14)
-                VStack(spacing: 3) {
+                    .shadow(color: .black.opacity(0.5), radius: 34, y: 16)
+                VStack(spacing: 4) {
                     Text(media.hasTrack ? media.title : "Nothing playing")
-                        .font(.system(size: 20, weight: .semibold)).foregroundStyle(.white).lineLimit(1)
+                        .font(.system(size: 22, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
                     Text(media.hasTrack ? media.artist : "Play something in Music, Spotify or a browser")
-                        .font(.system(size: 15)).foregroundStyle(.white.opacity(0.7)).lineLimit(1)
+                        .font(.system(size: 15))
+                        .foregroundStyle(.white.opacity(0.74))
+                        .lineLimit(1)
                 }
                 ScrubBar().frame(width: 320)
                 HStack(spacing: 34) {
@@ -518,26 +614,43 @@ private struct NowPlayingView: View {
                     MediaButton(icon: media.isPlaying ? "pause.fill" : "play.fill", label: "Play or pause", size: 28) { media.playPause() }
                     MediaButton(icon: "forward.fill", label: "Next track", size: 20) { media.next() }
                 }
-                .frame(height: 40)
+                .frame(height: 44)
+                .shadow(color: .black.opacity(0.35), radius: 8, y: 2)
             }
-            .padding(40)
+            .padding(44)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .contentShape(Rectangle())
         .onTapGesture { NowPlayingScreen.shared.close() }
         .overlay(alignment: .topTrailing) {
-            Button { NowPlayingScreen.shared.close() } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(.white.opacity(0.8))
-                    .frame(width: 30, height: 30)
-                    .background(Circle().fill(.white.opacity(0.15)))
-            }
-            .buttonStyle(.plain)
-            .padding(.top, 44).padding(.trailing, 20)
-            .help("Close (Esc)")
-            .accessibilityLabel("Close")
+            GlassCloseButton { NowPlayingScreen.shared.close() }
+                .padding(.top, 44)
+                .padding(.trailing, 24)
         }
         .environment(\.islandPalette, IslandPalette())
+    }
+}
+
+private struct GlassCloseButton: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "xmark")
+                .font(.system(size: 13, weight: .bold))
+                .foregroundStyle(.white.opacity(hovering ? 1 : 0.82))
+                .frame(width: 32, height: 32)
+                .background(Circle().fill(Color.white.opacity(hovering ? 0.24 : 0.13)))
+                .overlay(Circle().strokeBorder(Color.white.opacity(hovering ? 0.42 : 0.22), lineWidth: 0.75))
+                .shadow(color: .black.opacity(0.32), radius: 8, y: 2)
+                .contentShape(Circle())
+        }
+        .buttonStyle(IslandPressStyle(highlight: false))
+        .animation(reduceMotion ? IslandMotion.reduced : IslandMotion.hover, value: hovering)
+        .onHover { hovering = $0 }
+        .help("Close (Esc)")
+        .accessibilityLabel("Close")
     }
 }

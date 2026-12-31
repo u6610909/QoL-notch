@@ -16,8 +16,9 @@ struct QoLNotchApp: App {
 
         Window("QoL Notch", id: "main") {
             ContentView(model: model, toggleListening: { delegate.toggleListening() })
-                .frame(minWidth: 460, minHeight: 380)
+                .frame(minWidth: 540, minHeight: 460)
         }
+        .defaultSize(width: 660, height: 600)
         .commands {
             MainWindowCommands()
             CommandGroup(replacing: .newItem) {
@@ -151,6 +152,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         tracker.onLevel = { level in VoiceLevel.shared.push(level) }
         tracker.onStopped = { [weak self] in
             self?.model.listening = false
+            self?.model.hoverPaused = false
+            CaffeineModule.shared.setReadingActive(false)
             self?.model.sessionStopped()
         }
 
@@ -158,7 +161,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NotificationCenter.default.addObserver(forName: .qolReachedEnd, object: nil, queue: .main) { [weak self] _ in
             guard let self, self.model.listening, !self.scroller.isRunning else { return }
             self.tracker.stop()
+            self.model.hoverPaused = false
+            CaffeineModule.shared.setReadingActive(false)
             self.model.status = "Finished. See the Rehearse tab for how it went."
+        }
+
+        NotificationCenter.default.addObserver(forName: .qolHoverPauseChanged, object: nil, queue: .main) { [weak self] note in
+            guard let self, self.model.listening, self.model.followMode == .auto else { return }
+            let paused = note.object as? Bool ?? false
+            self.scroller.setPaused(paused, model: self.model) { [weak self] in
+                self?.finishAutoScroll()
+            }
         }
 
         let remote = RemoteController.shared.server
@@ -183,7 +196,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func toggleListening() {
+        if model.countdown > 0 {
+            model.cancelCountdown()
+            IslandState.shared.pinned = false
+            model.status = "Ready"
+            return
+        }
         if model.listening {
+            model.hoverPaused = false
+            CaffeineModule.shared.setReadingActive(false)
             if scroller.isRunning {
                 scroller.stop()
                 model.listening = false
@@ -191,26 +212,50 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             } else {
                 tracker.stop()
             }
-        } else if model.followMode == .auto {
+            return
+        }
+        if IslandFeature.prompterCountdown.isOn {
+            IslandState.shared.pinned = true
+            IslandState.shared.tab = .prompter
+            model.status = "Starting in 3…"
+            model.beginCountdown { [weak self] in
+                self?.startReading()
+            }
+        } else {
+            startReading()
+        }
+    }
+
+    private func startReading() {
+        model.hoverPaused = false
+        if model.followMode == .auto {
             // Auto Scroll: no microphone, and no rehearsal report, since the pace is set rather than spoken.
             model.listening = true
             IslandState.shared.pinned = true
             IslandState.shared.tab = .prompter
+            CaffeineModule.shared.setReadingActive(true)
             model.status = "Scrolling at \(Int(model.autoSpeed)) words a minute"
             scroller.start(model) { [weak self] in
-                self?.model.listening = false
-                self?.model.status = "Finished."
+                self?.finishAutoScroll()
             }
         } else {
             model.listening = true
             // Reading keeps the prompter open until you close it.
             IslandState.shared.pinned = true
             IslandState.shared.tab = .prompter
+            CaffeineModule.shared.setReadingActive(true)
             model.status = "Starting…"
             model.activeLocaleID = model.effectiveLocaleID
             model.sessionStarted()
             tracker.start(localeID: model.activeLocaleID)
         }
+    }
+
+    private func finishAutoScroll() {
+        model.listening = false
+        model.hoverPaused = false
+        CaffeineModule.shared.setReadingActive(false)
+        model.status = "Finished."
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {

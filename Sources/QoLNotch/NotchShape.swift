@@ -12,24 +12,72 @@ struct NotchShape: Shape {
     }
 
     func path(in rect: CGRect) -> Path {
-        let r = min(radius, (rect.width - ear * 2) / 2, rect.height - ear)
+        let e = max(0, min(ear, rect.width / 2, rect.height))
+        let r = max(0, min(radius, (rect.width - e * 2) / 2, rect.height - e))
+        let left = rect.minX + e
+        let right = rect.maxX - e
+        // Cubic Bézier arms: ~0.62 for the concave bezel ears, 0.60 for continuous G2-like bottom corners.
+        let earArm: CGFloat = 0.62
+        let cornerPull: CGFloat = 1 - 0.60
+
         var p = Path()
         p.move(to: CGPoint(x: rect.minX, y: rect.minY))
-        p.addCurve(to: CGPoint(x: rect.minX + ear, y: rect.minY + ear),
-                   control1: CGPoint(x: rect.minX + ear * 0.62, y: rect.minY),
-                   control2: CGPoint(x: rect.minX + ear, y: rect.minY + ear * 0.38))
-        p.addLine(to: CGPoint(x: rect.minX + ear, y: rect.maxY - r))
-        p.addQuadCurve(to: CGPoint(x: rect.minX + ear + r, y: rect.maxY),
-                       control: CGPoint(x: rect.minX + ear, y: rect.maxY))
-        p.addLine(to: CGPoint(x: rect.maxX - ear - r, y: rect.maxY))
-        p.addQuadCurve(to: CGPoint(x: rect.maxX - ear, y: rect.maxY - r),
-                       control: CGPoint(x: rect.maxX - ear, y: rect.maxY))
-        p.addLine(to: CGPoint(x: rect.maxX - ear, y: rect.minY + ear))
-        p.addCurve(to: CGPoint(x: rect.maxX, y: rect.minY),
-                   control1: CGPoint(x: rect.maxX - ear, y: rect.minY + ear * 0.38),
-                   control2: CGPoint(x: rect.maxX - ear * 0.62, y: rect.minY))
+        if e > 0 {
+            p.addCurve(to: CGPoint(x: left, y: rect.minY + e),
+                       control1: CGPoint(x: rect.minX + e * earArm, y: rect.minY),
+                       control2: CGPoint(x: left, y: rect.minY + e * (1 - earArm)))
+        }
+        p.addLine(to: CGPoint(x: left, y: rect.maxY - r))
+        if r > 0 {
+            p.addCurve(to: CGPoint(x: left + r, y: rect.maxY),
+                       control1: CGPoint(x: left, y: rect.maxY - r * cornerPull),
+                       control2: CGPoint(x: left + r * cornerPull, y: rect.maxY))
+        }
+        p.addLine(to: CGPoint(x: right - r, y: rect.maxY))
+        if r > 0 {
+            p.addCurve(to: CGPoint(x: right, y: rect.maxY - r),
+                       control1: CGPoint(x: right - r * cornerPull, y: rect.maxY),
+                       control2: CGPoint(x: right, y: rect.maxY - r * cornerPull))
+        }
+        p.addLine(to: CGPoint(x: right, y: rect.minY + e))
+        if e > 0 {
+            p.addCurve(to: CGPoint(x: rect.maxX, y: rect.minY),
+                       control1: CGPoint(x: right, y: rect.minY + e * (1 - earArm)),
+                       control2: CGPoint(x: rect.maxX - e * earArm, y: rect.minY))
+        }
         p.closeSubpath()
         return p
+    }
+}
+
+extension NotchShape {
+    /// Dark-on-dark hardware rim highlight: invisible at the top bezel edge,
+    /// catching subtle light along the shoulders and bottom curve.
+    static let shellRim = LinearGradient(
+        stops: [
+            .init(color: .white.opacity(0.0), location: 0),
+            .init(color: .white.opacity(0.02), location: 0.12),
+            .init(color: .white.opacity(0.11), location: 0.52),
+            .init(color: .white.opacity(0.15), location: 1),
+        ],
+        startPoint: .top,
+        endPoint: .bottom
+    )
+
+    /// Hairline inner rim clipped to this notch outline. Doubles stroke width so the
+    /// outer half trims cleanly to `lineWidth` along the inner bezel.
+    func rimOverlay(lineWidth: CGFloat = 0.75, opacity: Double = 1) -> some View {
+        stroke(Self.shellRim, lineWidth: lineWidth * 2)
+            .opacity(opacity)
+            .clipShape(self)
+            .allowsHitTesting(false)
+    }
+}
+
+extension View {
+    /// Traces a subtle hardware rim inside `shape` so a black shell stays legible on dark wallpapers.
+    func notchRim(_ shape: NotchShape, lineWidth: CGFloat = 0.75, opacity: Double = 1) -> some View {
+        overlay { shape.rimOverlay(lineWidth: lineWidth, opacity: opacity) }
     }
 }
 
@@ -40,46 +88,72 @@ final class VoiceLevel: ObservableObject {
     @Published private(set) var value: Double = 0
 
     func push(_ level: Double) {
+        if Thread.isMainThread {
+            apply(level)
+        } else {
+            DispatchQueue.main.async { [weak self] in self?.apply(level) }
+        }
+    }
+
+    private func apply(_ level: Double) {
         value = level == 0 ? 0 : value * 0.55 + level * 0.45
     }
 }
 
-/// A dome of light rising from the bottom of the panel, behind the lines being read.
+/// A soft dual-layer ambient wash bathing the bottom rim of the panel without creating a bright hotspot behind text.
 struct AuraView: View {
     @ObservedObject private var level = VoiceLevel.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let colour: RGBA
     let strength: Double
     let listening: Bool
 
     var body: some View {
-        // A lighter version of the colour for the bright core.
+        // Gentle lift for the inner wash (26% toward white) so it stays atmospheric, never milky.
         let core = Color(.sRGB,
-                         red: colour.r + (1 - colour.r) * 0.45,
-                         green: colour.g + (1 - colour.g) * 0.45,
-                         blue: colour.b + (1 - colour.b) * 0.45,
+                         red: colour.r + (1 - colour.r) * 0.26,
+                         green: colour.g + (1 - colour.g) * 0.26,
+                         blue: colour.b + (1 - colour.b) * 0.26,
                          opacity: 1)
         let base = colour.color
+        let voice = listening ? level.value : 0
+
         GeometryReader { geo in
-            let width = geo.size.width * 0.56
-            let height = geo.size.height * 1.25
-            Ellipse()
-                .fill(
-                    EllipticalGradient(
-                        stops: [
-                            .init(color: core.opacity(0.95), location: 0),
-                            .init(color: base.opacity(0.95), location: 0.35),
-                            .init(color: base.opacity(0.7), location: 0.7),
-                            .init(color: base.opacity(0), location: 1),
-                        ],
-                        center: .center
+            ZStack {
+                Ellipse()
+                    .fill(
+                        EllipticalGradient(
+                            stops: [
+                                .init(color: base.opacity(0.62), location: 0),
+                                .init(color: base.opacity(0.36), location: 0.48),
+                                .init(color: base.opacity(0), location: 1),
+                            ],
+                            center: .center
+                        )
                     )
-                )
-                .frame(width: width, height: height)
-                .scaleEffect(1 + 0.14 * level.value)
-                .position(x: geo.size.width / 2, y: geo.size.height * 1.02)
-                .blur(radius: 9)
-                .opacity(strength * (listening ? 0.82 + 0.18 * level.value : 0.82))
-                .animation(.easeOut(duration: 0.18), value: level.value)
+                    .frame(width: geo.size.width * 0.84, height: geo.size.height * 0.94)
+                    .scaleEffect(reduceMotion ? 1 : 1 + 0.08 * voice)
+                    .position(x: geo.size.width / 2, y: geo.size.height * 1.10)
+                    .blur(radius: 26)
+
+                Ellipse()
+                    .fill(
+                        EllipticalGradient(
+                            stops: [
+                                .init(color: core.opacity(0.48), location: 0),
+                                .init(color: base.opacity(0.24), location: 0.52),
+                                .init(color: base.opacity(0), location: 1),
+                            ],
+                            center: .center
+                        )
+                    )
+                    .frame(width: geo.size.width * 0.58, height: geo.size.height * 0.62)
+                    .scaleEffect(reduceMotion ? 1 : 1 + 0.12 * voice)
+                    .position(x: geo.size.width / 2, y: geo.size.height * 1.12)
+                    .blur(radius: 22)
+            }
+            .opacity(strength * (listening ? 0.68 + 0.20 * voice : 0.62))
+            .animation(reduceMotion ? IslandMotion.reduced : .easeOut(duration: 0.22), value: level.value)
         }
         .allowsHitTesting(false)
     }

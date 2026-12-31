@@ -24,14 +24,20 @@ struct IslandSettingsView: View {
     @AppStorage(IslandFeature.screenshotDrop.rawValue) private var screenshotDrop = true
     @AppStorage(IslandFeature.shelfOnDrag.rawValue) private var shelfOnDrag = true
     @AppStorage(IslandFeature.lockScreenLargeCover.rawValue) private var largeCover = true
+    @AppStorage(IslandFeature.prompterCountdown.rawValue) private var prompterCountdown = true
+    @AppStorage(IslandFeature.hoverPauseAutoScroll.rawValue) private var hoverPauseAutoScroll = true
+    @AppStorage(IslandFeature.keepAwakeWhileReading.rawValue) private var keepAwakeWhileReading = true
+    @AppStorage(IslandFeature.trackpadGestures.rawValue) private var trackpadGestures = true
     @State private var city = WeatherModule.shared.city
+    @FocusState private var cityFocused: Bool
 
     var body: some View {
         Form {
             Section {
                 ForEach(HomeSlot.allCases) { slot in
                     let index = look.homeSlots.firstIndex(of: slot)
-                    HStack {
+                    HStack(spacing: 8) {
+                        positionBadge(index.map { $0 + 1 })
                         Toggle(isOn: Binding(get: { index != nil }, set: { look.setSlot(slot, $0) })) {
                             Label(slot.title, systemImage: slot.icon)
                         }
@@ -53,8 +59,12 @@ struct IslandSettingsView: View {
                 }
                 if look.homeSlots.contains(.weather) {
                     TextField("Weather city", text: $city, prompt: Text("Bangkok"))
-                        .onSubmit { weather.city = city }
-                        .help("Type your city and press Return. Only the city name is sent, to Open-Meteo.")
+                        .focused($cityFocused)
+                        .onSubmit { commitCity() }
+                        .onChange(of: cityFocused) { _, focused in
+                            if !focused { commitCity() }
+                        }
+                        .help("Type your city and press Return or leave the field. Only the city name is sent, to Open-Meteo.")
                     if let error = weather.error { Text(error).font(.callout).foregroundStyle(.red) }
                 }
                 if look.homeSlots.contains(.agenda) {
@@ -66,14 +76,18 @@ struct IslandSettingsView: View {
             } header: { Text("Home") } footer: { Text("Up to three widgets, left to right in this order.") }
 
             Section {
+                notchPinPreview
+                let half = (island.pinnedTabs.count + 1) / 2
                 ForEach(IslandTab.allCases) { tab in
                     let index = island.pinnedTabs.firstIndex(of: tab)
-                    HStack {
+                    HStack(spacing: 8) {
+                        positionBadge(index.map { $0 + 1 })
                         Toggle(isOn: Binding(get: { index != nil }, set: { island.setPinned(tab, $0) })) {
                             Label(tab.title, systemImage: tab.icon)
                         }
                         .disabled(tab == .prompter || (index == nil && island.pinnedTabs.count >= IslandState.maxPinned))
                         Spacer()
+                        sideBadge(index.map { $0 < half ? "Left" : "Right" })
                         order(first: index == 0, last: index == island.pinnedTabs.count - 1, name: tab.title) {
                             island.movePinned(tab, by: $0)
                         }
@@ -152,6 +166,17 @@ struct IslandSettingsView: View {
                         .disabled(!LockScreenMusic.shared.isSupported)
                         .help("Shows the album cover large above the controls. Off: only the small card.")
                 }
+                Toggle("Count down 3-2-1 before reading", isOn: $prompterCountdown)
+                    .help("Count down 3-2-1 before reading.")
+                Toggle("Pause Auto Scroll while pointing at the script", isOn: $hoverPauseAutoScroll)
+                    .help("Pause Auto Scroll while pointing at the script.")
+                Toggle("Keep Mac awake while reading a script", isOn: $keepAwakeWhileReading)
+                    .help("Keep Mac awake while reading a script.")
+                    .onChange(of: keepAwakeWhileReading) { _, on in
+                        if !on { CaffeineModule.shared.setReadingActive(false) }
+                    }
+                Toggle("Swipe and scroll on the notch with the trackpad", isOn: $trackpadGestures)
+                    .help("Swipe and scroll on the notch with the trackpad.")
                 Toggle("Tap the trackpad when the island opens", isOn: $haptics)
                     .help("A light tap you can feel on the trackpad when the island opens or changes tab.")
                 Toggle("Show QoL Notch in the menu bar", isOn: $showMenuBarIcon)
@@ -159,7 +184,116 @@ struct IslandSettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .onChange(of: weather.city) { _, _ in weather.refreshIfNeeded() }
+        .onChange(of: weather.city) { _, newValue in
+            if !cityFocused { city = newValue }
+            weather.refreshIfNeeded()
+        }
+    }
+
+    private func commitCity() {
+        let trimmed = city.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed != weather.city else {
+            city = trimmed
+            return
+        }
+        city = trimmed
+        weather.city = trimmed
+    }
+
+    private func positionBadge(_ number: Int?) -> some View {
+        Group {
+            if let number {
+                Text("\(number)")
+                    .font(.system(size: 10, weight: .semibold, design: .rounded).monospacedDigit())
+                    .foregroundStyle(Color.accentColor)
+                    .frame(width: 18, height: 18)
+                    .background(Circle().fill(Color.accentColor.opacity(0.14)))
+            } else {
+                Color.clear
+                    .frame(width: 18, height: 18)
+            }
+        }
+        .accessibilityHidden(number == nil)
+    }
+
+    private func sideBadge(_ side: String?) -> some View {
+        Group {
+            if let side {
+                Text(side)
+                    .font(.system(size: 9.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background {
+                        Capsule()
+                            .fill(Color.primary.opacity(0.06))
+                            .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
+                    }
+            } else {
+                Color.clear.frame(width: 1, height: 16)
+            }
+        }
+        .accessibilityHidden(side == nil)
+    }
+
+    /// Shows the live left-3 / notch / right-3 arrangement so reordering reads immediately.
+    private var notchPinPreview: some View {
+        let pins = island.pinnedTabs
+        let half = (pins.count + 1) / 2
+        let leftPins = Array(pins.prefix(half))
+        let rightPins = Array(pins.dropFirst(half))
+
+        return HStack(spacing: 8) {
+            HStack(spacing: 5) {
+                ForEach(Array(leftPins.enumerated()), id: \.element) { offset, tab in
+                    pinPreviewChip(number: offset + 1, icon: tab.icon, title: tab.title)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .trailing)
+
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(Color.black)
+                .frame(width: 56, height: 18)
+                .overlay {
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(.white.opacity(0.14), lineWidth: 0.5)
+                }
+                .overlay {
+                    Text("Notch")
+                        .font(.system(size: 8.5, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.65))
+                }
+
+            HStack(spacing: 5) {
+                ForEach(Array(rightPins.enumerated()), id: \.element) { offset, tab in
+                    pinPreviewChip(number: half + offset + 1, icon: tab.icon, title: tab.title)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.vertical, 4)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Notch strip preview")
+        .accessibilityValue("Left: \(leftPins.map(\.title).joined(separator: ", ")). Right: \(rightPins.map(\.title).joined(separator: ", ")).")
+    }
+
+    private func pinPreviewChip(number: Int, icon: String, title: String) -> some View {
+        HStack(spacing: 3) {
+            Text("\(number)")
+                .font(.system(size: 8.5, weight: .semibold, design: .rounded).monospacedDigit())
+                .foregroundStyle(.secondary)
+            Image(systemName: icon)
+                .font(.system(size: 9.5, weight: .medium))
+                .foregroundStyle(.primary)
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 3)
+        .background {
+            Capsule()
+                .fill(Color.primary.opacity(0.06))
+                .overlay(Capsule().strokeBorder(Color.primary.opacity(0.1), lineWidth: 0.5))
+        }
+        .help("\(number). \(title)")
     }
 
     private func order(first: Bool, last: Bool, name: String, move: @escaping (Int) -> Void) -> some View {

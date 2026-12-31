@@ -132,37 +132,61 @@ struct MirrorTab: View {
     @ObservedObject private var mirror = MirrorModule.shared
 
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: look.tileRadius, style: .continuous)
         Group {
             if mirror.status == .authorized && !mirror.unavailable {
-                HStack(spacing: 10) {
+                HStack(spacing: 12) {
                     CameraPreview(session: mirror.session, mirrored: mirror.mirrored)
                         .aspectRatio(16 / 9, contentMode: .fit)
-                        .clipShape(RoundedRectangle(cornerRadius: look.tileRadius, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: look.tileRadius, style: .continuous)
-                            .strokeBorder(look.hairline, lineWidth: 0.5))
-                    Group {
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text(mirror.mirrored ? "Mirror view" : "As others see you")
-                                .font(look.font(13, .semibold)).foregroundStyle(look.text)
-                            Text(mirror.cameraName.isEmpty ? "Nothing is recorded." : "\(mirror.cameraName). Nothing is recorded.")
-                                .font(look.font(11)).foregroundStyle(look.secondary).lineLimit(2)
+                        .clipShape(shape)
+                        .overlay(shape.strokeBorder(look.hairline, lineWidth: 0.75))
+                        .shadow(color: .black.opacity(0.45), radius: 8, y: 3)
+
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack(spacing: 6) {
+                            HStack(spacing: 4) {
+                                Circle()
+                                    .fill(Color.green)
+                                    .frame(width: 5.5, height: 5.5)
+                                    .overlay(Circle().stroke(Color.green.opacity(0.32), lineWidth: 2))
+                                Text("LIVE")
+                                    .font(look.roundedFont(9.5, .bold))
+                                    .tracking(0.4)
+                                    .foregroundStyle(look.text.opacity(0.88))
+                            }
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(Color.green.opacity(0.14)))
+                            .overlay(Capsule().strokeBorder(Color.green.opacity(0.32), lineWidth: 0.5))
+
                             Spacer(minLength: 0)
-                            HStack(spacing: 6) {
-                                Button { mirror.mirrored.toggle() } label: {
-                                    Label("Flip", systemImage: "arrow.left.and.right.righttriangle.left.righttriangle.right")
+                        }
+                        Text(mirror.mirrored ? "Mirror view" : "As others see you")
+                            .font(look.font(13, .semibold))
+                            .foregroundStyle(look.text)
+                            .lineLimit(1)
+                        Text(mirror.cameraName.isEmpty ? "Nothing is recorded." : "\(mirror.cameraName) · Nothing is recorded.")
+                            .font(look.font(10.5))
+                            .foregroundStyle(look.secondary)
+                            .lineLimit(2)
+                        Spacer(minLength: 0)
+                        HStack(spacing: 6) {
+                            Button { mirror.mirrored.toggle() } label: {
+                                Label("Flip", systemImage: "arrow.left.and.right.righttriangle.left.righttriangle.right")
+                            }
+                            .buttonStyle(IslandChipStyle(prominent: true))
+                            .help("Flip the picture left to right: a mirror, or the way other people see you.")
+                            if mirror.cameraCount > 1 {
+                                Button { mirror.switchCamera() } label: {
+                                    Label("Camera", systemImage: "arrow.triangle.2.circlepath.camera")
                                 }
-                                .buttonStyle(IslandChipStyle(prominent: true))
-                                .help("Flip the picture left to right: a mirror, or the way other people see you.")
-                                if mirror.cameraCount > 1 {
-                                    Button { mirror.switchCamera() } label: {
-                                        Label("Camera", systemImage: "arrow.triangle.2.circlepath.camera")
-                                    }
-                                    .buttonStyle(IslandChipStyle())
-                                    .help("Switch to your next camera.")
-                                }
+                                .buttonStyle(IslandChipStyle())
+                                .help("Switch to your next camera.")
                             }
                         }
                     }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .padding(.vertical, 2)
                 }
             } else {
                 IslandNotice(icon: message.icon, title: message.title, detail: message.detail,
@@ -202,12 +226,14 @@ final class NotesModule: ObservableObject {
 
 struct NotesTab: View {
     @Environment(\.islandPalette) private var look
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject private var notes = NotesModule.shared
     @ObservedObject private var island = IslandState.shared
     @ObservedObject var model: PrompterModel
     @FocusState private var typing: Bool
 
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: look.tileRadius, style: .continuous)
         HStack(alignment: .top, spacing: 10) {
             ZStack(alignment: .topLeading) {
                 TextEditor(text: $notes.text)
@@ -217,37 +243,67 @@ struct NotesTab: View {
                     .focused($typing)
                 if notes.text.isEmpty {
                     Text("What's on your mind?")
-                        .font(look.font(13)).foregroundStyle(look.secondary)
+                        .font(look.font(13))
+                        .foregroundStyle(look.secondary)
                         .padding(.leading, 5)
                         .allowsHitTesting(false)
                 }
             }
-            .padding(6)
-            .islandTile(look)
-
-            VStack(alignment: .leading, spacing: 6) {
-                if typing {
-                    Button("Done") { typing = false }.buttonStyle(IslandChipStyle(prominent: true))
-                        .help("Stop typing. The island can close again.")
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .background {
+                ZStack {
+                    shape.fill(look.tileBacking)
+                    shape.fill(look.tileFill)
                 }
-                Button("Use as Script") {
+            }
+            .overlay {
+                if typing {
+                    shape.strokeBorder(look.accent.opacity(0.55), lineWidth: 1)
+                } else {
+                    shape.strokeBorder(look.hairline, lineWidth: 0.5)
+                }
+            }
+            .overlay {
+                if typing {
+                    shape.inset(by: 1).strokeBorder(look.accent.opacity(0.14), lineWidth: 1)
+                        .allowsHitTesting(false)
+                }
+            }
+            .animation(reduceMotion ? IslandMotion.reduced : IslandMotion.hover, value: typing)
+
+            VStack(spacing: 6) {
+                if typing {
+                    noteButton("Done", prominent: true) { typing = false }
+                        .help("Stop typing. The island can close again.")
+                        .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.94)))
+                }
+                noteButton("Use as Script") {
                     typing = false
                     model.text = notes.text
                     island.tab = .prompter
                 }
-                .buttonStyle(IslandChipStyle())
                 .disabled(notes.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 .help("Replace the prompter's script with this note.")
-                Button("Clear") { notes.text = "" }.buttonStyle(IslandChipStyle())
+                noteButton("Clear") { notes.text = "" }
                     .disabled(notes.text.isEmpty)
                 Spacer(minLength: 0)
             }
-            .fixedSize(horizontal: true, vertical: false)
+            .frame(width: 112)
+            .animation(reduceMotion ? IslandMotion.reduced : IslandMotion.quick, value: typing)
         }
         .padding(.horizontal, 14)
         .padding(.bottom, 12)
         .onChange(of: typing) { _, now in island.editing = now }
         .onDisappear { island.editing = false }
+    }
+
+    private func noteButton(_ title: String, prominent: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(IslandChipStyle(prominent: prominent))
     }
 }
 

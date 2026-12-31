@@ -50,6 +50,7 @@ enum MenuBarIcon {
 /// What opens from the menu bar icon.
 struct MenuBarMenu: View {
     @ObservedObject var model: PrompterModel
+    @ObservedObject private var caffeine = CaffeineModule.shared
     let toggleListening: () -> Void
     @Environment(\.openWindow) private var openWindow
 
@@ -61,6 +62,26 @@ struct MenuBarMenu: View {
         Divider()
         Button(model.listening ? "Pause Listening" : "Start Listening", action: toggleListening)
         Button(model.panelVisible ? "Hide Prompter" : "Show Prompter") { model.panelVisible.toggle() }
+        Menu("Keep Mac Awake") {
+            ForEach(CaffeineModule.Preset.presets) { preset in
+                Toggle(isOn: Binding(
+                    get: { caffeine.activePreset == preset },
+                    set: { on in
+                        if on {
+                            caffeine.activate(preset)
+                        } else {
+                            caffeine.deactivate()
+                        }
+                    }
+                )) {
+                    Text(preset.menuTitle)
+                }
+            }
+            if caffeine.isActive {
+                Divider()
+                Button("Turn Off") { caffeine.deactivate() }
+            }
+        }
         Menu("Island") {
             ForEach(IslandTab.allCases) { tab in
                 Button(tab.title) { IslandState.shared.open(tab) }

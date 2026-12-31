@@ -65,9 +65,10 @@ struct RehearsalReport: Codable, Identifiable, Equatable {
     ) -> RehearsalReport {
         var report = RehearsalReport(id: id, date: date)
         report.duration = duration
-        report.totalWords = words.count
-        let furthest = events.map(\.position).max() ?? startPosition
-        report.wordsSpoken = max(0, furthest - startPosition)
+        report.totalWords = words.reduce(0) { $0 + ($1.isCue ? 0 : 1) }
+        let furthest = min(words.count, events.map(\.position).max() ?? startPosition)
+        let clampedStart = min(max(0, startPosition), furthest)
+        report.wordsSpoken = words[clampedStart..<furthest].reduce(0) { $0 + ($1.isCue ? 0 : 1) }
         if duration >= 1 {
             report.wordsPerMinute = Double(report.wordsSpoken) / (duration / 60)
         }
@@ -153,6 +154,7 @@ struct RehearsalRecorder {
     private var resumedAt: Date?
     private var finishedTranscripts: [String] = []
     private var liveTranscript = ""
+    private var latestSpeakableCount: Int?
 
     init(startPosition: Int) {
         self.startPosition = startPosition
@@ -160,6 +162,17 @@ struct RehearsalRecorder {
 
     func elapsed(at now: Date = Date()) -> Double {
         elapsedBefore + (resumedAt.map { now.timeIntervalSince($0) } ?? 0)
+    }
+
+    /// Rounded live WPM once at least 4 speakable words have been spoken over 3 seconds.
+    static func wordsPerMinute(spoken: Int, elapsed: Double) -> Int? {
+        guard spoken >= 4, elapsed >= 3 else { return nil }
+        return Int((Double(spoken) / (elapsed / 60)).rounded())
+    }
+
+    func liveWordsPerMinute(at now: Date = Date()) -> Int? {
+        let spoken = latestSpeakableCount ?? max(0, (events.map(\.position).max() ?? startPosition) - startPosition)
+        return Self.wordsPerMinute(spoken: spoken, elapsed: elapsed(at: now))
     }
 
     mutating func resume(at now: Date = Date()) {
@@ -172,8 +185,11 @@ struct RehearsalRecorder {
         recognitionTaskEnded()
     }
 
-    mutating func record(position: Int, at now: Date = Date()) {
+    mutating func record(position: Int, speakableCount: Int? = nil, at now: Date = Date()) {
         events.append((elapsed(at: now), position))
+        if let speakableCount {
+            latestSpeakableCount = max(latestSpeakableCount ?? 0, speakableCount)
+        }
     }
 
     mutating func noteTranscript(_ transcript: String) {

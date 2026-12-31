@@ -227,16 +227,21 @@ private struct ThemePreview: View {
 
     var body: some View {
         let theme = model.theme
+        let previewShape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        let miniShape = NotchShape(ear: 8, radius: 18)
         ZStack(alignment: .top) {
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
+            previewShape
                 .fill(LinearGradient(colors: [Color(white: 0.17), Color(white: 0.11)], startPoint: .top, endPoint: .bottom))
-                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(.white.opacity(0.1), lineWidth: 0.5))
+
+            menuBarStrip
 
             GeometryReader { geo in
-                let width = min(geo.size.width - 48, 420)
+                let width = min(geo.size.width - 176, 396)
                 island(theme)
                     .frame(width: width, height: 118)
-                    .clipShape(NotchShape(ear: 8, radius: 18))
+                    .clipShape(miniShape)
+                    .notchRim(miniShape)
+                    .shadow(color: .black.opacity(0.38), radius: 8, y: 4)
                     .position(x: geo.size.width / 2, y: 59)
             }
 
@@ -245,15 +250,50 @@ private struct ThemePreview: View {
                 Text(model.themeIsEdited ? "\(theme.name) · Edited" : theme.name)
                     .font(.system(size: 11))
                     .foregroundStyle(.white.opacity(0.62))
-                    .padding(.bottom, 6)
+                    .padding(.bottom, 7)
             }
         }
-        .frame(height: 150)
+        .clipShape(previewShape)
+        .overlay(previewShape.strokeBorder(.white.opacity(0.1), lineWidth: 0.5))
+        .frame(height: 156)
         .environment(\.islandPalette, IslandPalette(theme))
         .animation(reduceMotion ? IslandMotion.reduced : IslandMotion.theme, value: model.themeSwitchID)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Preview")
         .accessibilityValue("\(theme.name) theme. Accent and glow shown on the island with a line of script.")
+    }
+
+    /// Subtle simulated MacBook menu-bar strip so the mini-island reads as emerging from the top bezel.
+    private var menuBarStrip: some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 5) {
+                Image(systemName: "applelogo")
+                    .font(.system(size: 9))
+                Text("QoL Notch")
+                    .font(.system(size: 9, weight: .semibold))
+            }
+            Spacer()
+            HStack(spacing: 5) {
+                Image(systemName: "wifi")
+                    .font(.system(size: 8.5))
+                Image(systemName: "battery.75")
+                    .font(.system(size: 9))
+                Text("9:41")
+                    .font(.system(size: 9, weight: .medium).monospacedDigit())
+            }
+        }
+        .foregroundStyle(.white.opacity(0.54))
+        .padding(.horizontal, 10)
+        .frame(height: 22)
+        .background {
+            Rectangle()
+                .fill(.black.opacity(0.42))
+                .overlay(alignment: .bottom) {
+                    Rectangle()
+                        .fill(.white.opacity(0.08))
+                        .frame(height: 0.5)
+                }
+        }
     }
 
     private func island(_ theme: Theme) -> some View {
@@ -318,16 +358,19 @@ private struct ThemeSwatch: View {
     let selected: Bool
     let ring: Namespace.ID
     let action: () -> Void
+    @State private var hovering = false
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
+        let baseBorder = contrast == .increased ? 0.3 : 0.14
+        let hoverBorder = contrast == .increased ? 0.55 : 0.36
         Button(action: action) {
-            VStack(spacing: 4) {
+            VStack(spacing: 5) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.black)
                     Ellipse()
-                        .fill(theme.glowColour.color.opacity(0.8))
+                        .fill(theme.glowColour.color.opacity(hovering ? 0.92 : 0.8))
                         .frame(width: 60, height: 30)
                         .blur(radius: 8)
                         .frame(maxHeight: .infinity, alignment: .bottom)
@@ -339,7 +382,7 @@ private struct ThemeSwatch: View {
                 .frame(width: 84, height: 52)
                 .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(.white.opacity(contrast == .increased ? 0.3 : 0.14), lineWidth: 0.5))
+                    .strokeBorder(.white.opacity(hovering && !selected ? hoverBorder : baseBorder), lineWidth: 0.5))
                 .background {
                     if selected {
                         RoundedRectangle(cornerRadius: 13, style: .continuous)
@@ -349,17 +392,21 @@ private struct ThemeSwatch: View {
                             .transition(.opacity)
                     }
                 }
+                .scaleEffect(hovering && !reduceMotion ? 1.03 : 1)
 
                 Text(theme.name)
                     .font(.caption)
                     .fontWeight(selected ? .semibold : .regular)
-                    .foregroundStyle(selected ? .primary : .secondary)
+                    .foregroundStyle(selected || hovering ? .primary : .secondary)
                     .lineLimit(1)
                     .truncationMode(.tail)
+                    .frame(maxWidth: .infinity)
             }
             .contentShape(Rectangle())
         }
         .buttonStyle(SwatchPress())
+        .onHover { hovering = $0 }
+        .animation(reduceMotion ? IslandMotion.reduced : IslandMotion.hover, value: hovering)
         .accessibilityLabel("\(theme.name) theme")
         .accessibilityHint("Changes the accent, glow and script font.")
         .accessibilityAddTraits(selected ? .isSelected : [])

@@ -16,6 +16,8 @@ final class PrompterModel: ObservableObject {
     @Published var listening = false
     @Published var status = "Ready"
     @Published var docked = true
+    @Published private(set) var countdown: Int = 0
+    @Published var hoverPaused = false
 
     /// The look of the island and the script. Saved under `themeKey`; the older "theme" key is left alone.
     @Published var theme: Theme { didSet { if theme != oldValue { saveTheme() } } }
@@ -43,6 +45,8 @@ final class PrompterModel: ObservableObject {
     private var lastTail: [String] = []
     private var lastTranscript = ""
     private var charIndex = Matcher.CharIndex(words: [])
+    private var countdownWork: DispatchWorkItem?
+    private var countdownCompletion: (() -> Void)?
     /// Language the recogniser is using right now.
     var activeLocaleID = "en-US"
     /// Note this script was imported from, so it can be reloaded.
@@ -168,6 +172,12 @@ final class PrompterModel: ObservableObject {
 
     // MARK: - Script
 
+    private func nextSpeakable(from index: Int) -> Int {
+        var pos = max(0, min(index, words.count))
+        while pos < words.count, words[pos].norm.isEmpty { pos += 1 }
+        return pos
+    }
+
     private func retokenize() {
         words = Tokenizer.tokenize(text)
         charIndex = Matcher.CharIndex(words: words)
@@ -176,12 +186,83 @@ final class PrompterModel: ObservableObject {
         speakers = names
         if !mySpeaker.isEmpty && !names.contains(mySpeaker) { mySpeaker = "" }
         current = min(current, words.count)
+        if current < words.count && (current == 0 || words[current].norm.isEmpty) {
+            current = nextSpeakable(from: current)
+        }
         resetMatching()
     }
 
     private func resetMatching() {
         lastTail = []
         lastTranscript = ""
+    }
+
+    // MARK: - Countdown & live telemetry
+
+    func beginCountdown(then start: @escaping () -> Void) {
+        cancelCountdown()
+        countdownCompletion = start
+        runCountdownBeat(3)
+    }
+
+    private func runCountdownBeat(_ value: Int) {
+        countdown = value
+        Haptics.tap()
+        let item = DispatchWorkItem { [weak self] in
+            guard let self, self.countdown > 0 else { return }
+            if value > 1 {
+                self.runCountdownBeat(value - 1)
+            } else {
+                let finish = self.countdownCompletion
+                self.countdownWork = nil
+                self.countdownCompletion = nil
+                self.countdown = 0
+                finish?()
+            }
+        }
+        countdownWork = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8, execute: item)
+    }
+
+    func skipCountdown() {
+        guard countdown > 0 || countdownCompletion != nil else { return }
+        let finish = countdownCompletion
+        cancelCountdown()
+        finish?()
+    }
+
+    func cancelCountdown() {
+        countdownWork?.cancel()
+        countdownWork = nil
+        countdownCompletion = nil
+        if countdown != 0 { countdown = 0 }
+    }
+
+    var speakableRemainingCount: Int {
+        guard current < words.count else { return 0 }
+        return words[current...].reduce(0) { $0 + (!$1.isCue && !$1.norm.isEmpty ? 1 : 0) }
+    }
+
+    var liveWPM: Int? {
+        switch followMode {
+        case .auto: Int(autoSpeed.rounded())
+        case .voice: recorder?.liveWordsPerMinute()
+        }
+    }
+
+    static func estimatedRemainingSeconds(wordsRemaining: Int, wpm: Double) -> Int {
+        guard wordsRemaining > 0, wpm > 0 else { return 0 }
+        return Int((Double(wordsRemaining) / wpm * 60).rounded())
+    }
+
+    var formattedETA: String {
+        let remaining = speakableRemainingCount
+        guard remaining > 0 else { return "Done" }
+        let pace = Double(liveWPM ?? Int(autoSpeed.rounded()))
+        let totalSeconds = Self.estimatedRemainingSeconds(wordsRemaining: remaining, wpm: pace)
+        let minutes = totalSeconds / 60
+        let seconds = totalSeconds % 60
+        return String(format: "%d:%02d left", minutes, seconds)
     }
 
     /// Changes Auto Scroll's pace by `delta` words per minute, within its range.
@@ -191,7 +272,7 @@ final class PrompterModel: ObservableObject {
 
     func restart() {
         recorder = nil
-        current = 0
+        current = nextSpeakable(from: 0)
         resetMatching()
     }
 
@@ -247,10 +328,15 @@ final class PrompterModel: ObservableObject {
             next = Matcher.advanceByWords(words: words, current: current, tail: tail)
         }
         guard var position = next else { return }
-        // Skip tokens with nothing to say (stray punctuation).
+        // Skip tokens with nothing to say (stray punctuation, stage cues).
         while position < words.count, words[position].norm.isEmpty { position += 1 }
         current = position
-        recorder?.record(position: position)
+        if var activeRecorder = recorder {
+            let start = min(max(0, activeRecorder.startPosition), position)
+            let spokenCount = words[start..<position].reduce(0) { $0 + ($1.isCue ? 0 : 1) }
+            activeRecorder.record(position: position, speakableCount: spokenCount)
+            recorder = activeRecorder
+        }
         if position >= words.count {
             NotificationCenter.default.post(name: .qolReachedEnd, object: nil)
         }

@@ -17,6 +17,8 @@ enum IslandMotion {
     static let tab = Animation.spring(response: 0.32, dampingFraction: 0.86)
     /// A button answering a press, an icon changing, a number ticking.
     static let quick = Animation.spring(response: 0.24, dampingFraction: 0.7)
+    /// Soft hover highlight response across chips, tiles, and icon buttons.
+    static let hover = Animation.easeOut(duration: 0.15)
     /// For people who ask the Mac to reduce motion: no movement, only a short fade.
     static let reduced = Animation.easeOut(duration: 0.18)
     /// One theme giving way to another: colours and glow cross-fade. No spring; a colour should not overshoot.
@@ -53,7 +55,7 @@ enum IslandMotion {
     /// One cover giving way to the next.
     static let crossfade = Animation.easeInOut(duration: 0.6)
 
-    /// How long the pointer the pointer must rest on the notch before it opens, and how long after leaving it stays.
+    /// How long the pointer must rest on the notch before it opens, and how long after leaving it stays.
     static let openDwell: TimeInterval = 0.08
     static let closeGrace: TimeInterval = 0.25
 }
@@ -80,6 +82,7 @@ private struct SwapBlur<V: Equatable>: ViewModifier {
         content
             .blur(radius: amount * 3)
             .scaleEffect(1 - amount * 0.12)
+            .compositingGroup()
             .onChange(of: value) { _, _ in
                 guard !reduceMotion else { return }
                 amount = 1                                   // no animation: blurred at the moment of the swap
@@ -94,33 +97,57 @@ extension View {
 
 /// How island buttons answer the pointer: a soft highlight on hover, a small dip when pressed.
 struct IslandPressStyle: ButtonStyle {
-    /// Icon buttons get a round highlight behind them; larger buttons only dip.
+    /// Background shape drawn behind a highlighted button on hover or press.
+    enum HighlightShape {
+        case circle
+        case capsule
+        case rounded(CGFloat)
+    }
+
+    /// Icon buttons get a soft highlight behind them; larger buttons only dip.
     var highlight = true
+    /// Outline for the highlight fill when `highlight` is enabled.
+    var shape: HighlightShape = .circle
 
     func makeBody(configuration: Configuration) -> some View {
-        Pressable(configuration: configuration, highlight: highlight)
+        Pressable(configuration: configuration, highlight: highlight, shape: shape)
     }
 
     private struct Pressable: View {
         let configuration: ButtonStyleConfiguration
         let highlight: Bool
+        let shape: HighlightShape
         @State private var hovering = false
+        @Environment(\.islandPalette) private var look
         @Environment(\.isEnabled) private var enabled
         @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
         var body: some View {
+            let opacity = configuration.isPressed ? 0.2 : hovering && enabled ? 0.11 : 0
             configuration.label
                 .background {
                     if highlight {
-                        Circle().fill(Color.white.opacity(configuration.isPressed ? 0.2 : hovering && enabled ? 0.11 : 0))
+                        highlightView(colour: look.text.opacity(opacity))
                             .padding(-2)
                     }
                 }
                 .scaleEffect(configuration.isPressed && !reduceMotion ? 0.9 : 1)
                 .opacity(configuration.isPressed && reduceMotion ? 0.6 : 1)
-                .animation(IslandMotion.quick, value: configuration.isPressed)
-                .animation(.easeOut(duration: 0.14), value: hovering)
+                .animation(reduceMotion ? IslandMotion.reduced : IslandMotion.quick, value: configuration.isPressed)
+                .animation(reduceMotion ? IslandMotion.reduced : IslandMotion.hover, value: hovering)
                 .onHover { hovering = $0 }
+        }
+
+        @ViewBuilder
+        private func highlightView(colour: Color) -> some View {
+            switch shape {
+            case .circle:
+                Circle().fill(colour)
+            case .capsule:
+                Capsule().fill(colour)
+            case .rounded(let radius):
+                RoundedRectangle(cornerRadius: radius, style: .continuous).fill(colour)
+            }
         }
     }
 }

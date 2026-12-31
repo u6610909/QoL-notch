@@ -6,8 +6,8 @@ struct IslandView: View {
     @ObservedObject private var island = IslandState.shared
     @ObservedObject private var timer = TimerModule.shared
     @ObservedObject private var media = MediaModule.shared
+    @ObservedObject private var caffeine = CaffeineModule.shared
     @ObservedObject private var style = IslandLook.shared
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @Namespace private var strip
@@ -22,8 +22,8 @@ struct IslandView: View {
         reduceMotion ? .opacity : .focus(5).combined(with: .offset(x: 16 * island.tabDirection))
     }
 
-    static func hasActivity(timer: TimerModule, media: MediaModule) -> Bool {
-        timer.isActive || timer.finished || media.isPlaying
+    static func hasActivity(timer: TimerModule, media: MediaModule, caffeine: CaffeineModule = .shared) -> Bool {
+        timer.isActive || timer.finished || media.isPlaying || caffeine.isActive
     }
 
     var body: some View {
@@ -31,7 +31,7 @@ struct IslandView: View {
         let expanded = island.isExpanded(listening: model.listening)
         let tab = island.shownTab
         let prompting = expanded && tab == .prompter
-        let size = island.size(listening: model.listening, hasActivity: Self.hasActivity(timer: timer, media: media))
+        let size = island.size(listening: model.listening, hasActivity: Self.hasActivity(timer: timer, media: media, caffeine: caffeine))
         let ear = expanded ? island.ear : IslandState.collapsedEar
         // By default the bottom corners take the size of the curves that flare into the screen edge.
         let radius = island.ear
@@ -43,7 +43,6 @@ struct IslandView: View {
         ZStack(alignment: .top) {
             // The island is black, like the notch it grows from. Only the script wears the theme's own surface.
             // The script's surface is always solid, so a see-through theme never turns the island grey.
-            // The Glass style frosts the tool tabs, but stays dark enough to keep white text readable.
             shape.fill(Color.black)
             // Behind the script the glow is the theme's own and follows the voice. Behind the tools it is
             // the user's choice: off, the theme's colour, or the colour of the cover that is playing.
@@ -72,7 +71,7 @@ struct IslandView: View {
                         .transition(reduceMotion ? .opacity : .focus(5).combined(with: .scale(scale: 0.86)))
                 } else {
                     CollapsedActivity(notchWidth: island.notchWidth)
-                        .transition(.opacity.animation(.easeOut(duration: 0.2).delay(0.12)))
+                        .transition(.opacity.animation(reduceMotion ? IslandMotion.reduced : IslandMotion.arrive))
                 }
             }
             .environment(\.islandPalette, palette)
@@ -83,6 +82,7 @@ struct IslandView: View {
         .frame(width: size.width, height: size.height)
         // Clip everything to the island so content fading out never spills past its edge.
         .clipShape(shape)
+        .notchRim(shape)
         .onDrop(of: [.fileURL], isTargeted: $island.dropTargeted) { providers in
             guard ShelfModule.shared.accept(providers) else { return false }
             island.noteDrop()
@@ -95,7 +95,7 @@ struct IslandView: View {
         .animation(reduceMotion ? IslandMotion.reduced : IslandMotion.theme, value: model.themeSwitchID)
         .animation(reduceMotion ? IslandMotion.reduced : expanded ? IslandMotion.open : IslandMotion.close, value: expanded)
         .animation(reduceMotion ? IslandMotion.reduced : IslandMotion.stretch,
-                   value: Self.hasActivity(timer: timer, media: media))
+                   value: Self.hasActivity(timer: timer, media: media, caffeine: caffeine))
         // A peek widens with its own spring and settles without bounce; everything else uses the open spring.
         .animation(reduceMotion ? IslandMotion.reduced
                    : peek != nil ? IslandMotion.peekIn
@@ -142,7 +142,14 @@ struct IslandView: View {
                     if browsing {
                         ForEach(pins.dropFirst(half)) { tabButton($0, current: tab, ink) }
                         if !island.moreTabs.isEmpty {
-                            stripToggle("ellipsis", "More tools", on: island.showingMore || !pins.contains(tab), ink) {
+                            StripToggleButton(
+                                icon: "ellipsis",
+                                title: "More tools",
+                                on: island.showingMore || !pins.contains(tab),
+                                ink: ink,
+                                activeTint: ink,
+                                namespace: strip
+                            ) {
                                 island.showingMore.toggle()
                             }
                         }
@@ -162,10 +169,13 @@ struct IslandView: View {
                             .padding(.vertical, 3)
                             .background(Capsule().fill(model.colour(for: model.mySpeaker).color))
                             .fixedSize()
+                            .transition(reduceMotion ? .opacity : .focus(4).combined(with: .scale(scale: 0.9)))
+                            .animation(reduceMotion ? IslandMotion.reduced : IslandMotion.quick, value: wordsLeft <= 6)
                     }
                 }
                 .padding(.leading, 6)
                 .frame(maxWidth: .infinity)
+                .animation(reduceMotion ? IslandMotion.reduced : IslandMotion.quick, value: model.wordsUntilMyTurn == nil)
             }
             .frame(height: island.inset)
 
@@ -189,6 +199,7 @@ struct IslandView: View {
                 case .timer: TimerTab()
                 case .clipboard: LockGate(name: "Clipboard") { ClipboardTab() }
                 case .apps: AppsTab()
+                case .shortcuts: ShortcutsTab()
                 }
                 }
             }
@@ -196,39 +207,19 @@ struct IslandView: View {
             // One view at a time: the old one goes, then the new one grows in.
             .id(island.showingMore ? "more" : tab.rawValue)
             .transition(.asymmetric(insertion: slide.animation(reduceMotion ? IslandMotion.reduced : IslandMotion.tab.delay(0.05)),
-                                    removal: .opacity.animation(.easeOut(duration: 0.07))))
-            .animation(IslandMotion.tab, value: tab)
-            .animation(IslandMotion.tab, value: island.showingMore)
+                                    removal: .opacity.animation(IslandMotion.leave)))
+            .animation(reduceMotion ? IslandMotion.reduced : IslandMotion.tab, value: tab)
+            .animation(reduceMotion ? IslandMotion.reduced : IslandMotion.tab, value: island.showingMore)
         }
     }
 
     private func tabButton(_ item: IslandTab, current: IslandTab, _ ink: Color) -> some View {
-        stripToggle(item.icon, item.title, on: item == current && !island.showingMore, ink) { island.tab = item }
-    }
-
-    /// A tool in the strip: full strength with a dot under it when it is the one showing.
-    private func stripToggle(_ icon: String, _ title: String, on: Bool, _ ink: Color,
-                             action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: icon)
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(ink.opacity(on ? 1 : 0.5))
-                .frame(width: 24, height: 24)
-                .contentTransition(.symbolEffect(.replace))
-                .overlay(alignment: .bottom) {
-                    // One dot, shared by every tool, so it slides from the old tab to the new one.
-                    if on {
-                        Circle().fill(ink).frame(width: 3, height: 3).offset(y: 2)
-                            .matchedGeometryEffect(id: "dot", in: strip)
-                    }
-                }
-                .contentShape(Rectangle())
-                .animation(IslandMotion.tab, value: on)
+        let on = item == current && !island.showingMore
+        let activeTint = item == .prompter ? model.theme.readableAccent : ink
+        return StripToggleButton(icon: item.icon, title: item.title, on: on, ink: ink,
+                                 activeTint: activeTint, namespace: strip) {
+            island.tab = item
         }
-        .buttonStyle(IslandPressStyle())
-        .help(title)
-        .accessibilityLabel(title)
-        .accessibilityAddTraits(on ? .isSelected : [])
     }
 
     private func stripButton(_ icon: String, _ help: String, _ ink: Color, action: @escaping () -> Void) -> some View {
@@ -236,11 +227,11 @@ struct IslandView: View {
             Image(systemName: icon)
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(ink.opacity(0.7))
-                .frame(width: 22, height: 24)
+                .frame(width: 22, height: 22)
                 .contentTransition(.symbolEffect(.replace))
                 .swapBlur(icon)
                 .contentShape(Rectangle())
-                .animation(IslandMotion.quick, value: icon)
+                .animation(reduceMotion ? IslandMotion.reduced : IslandMotion.quick, value: icon)
         }
         .buttonStyle(IslandPressStyle())
         .help(help)
@@ -248,30 +239,134 @@ struct IslandView: View {
     }
 }
 
+/// A tool toggle in the top strip: rides inside a compact sliding translucent capsule pill when active.
+private struct StripToggleButton: View {
+    let icon: String
+    let title: String
+    let on: Bool
+    let ink: Color
+    let activeTint: Color
+    let namespace: Namespace.ID
+    let action: () -> Void
+
+    @State private var hovering = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 12.5, weight: on ? .semibold : .medium))
+                .foregroundStyle(on ? activeTint : ink.opacity(hovering ? 0.88 : 0.58))
+                .frame(width: 25, height: 22)
+                .contentTransition(.symbolEffect(.replace))
+                .background {
+                    if on {
+                        Capsule()
+                            .fill(ink.opacity(0.14))
+                            .overlay(
+                                Capsule().strokeBorder(
+                                    LinearGradient(
+                                        colors: [ink.opacity(0.18), ink.opacity(0.05)],
+                                        startPoint: .top,
+                                        endPoint: .bottom
+                                    ),
+                                    lineWidth: 0.5
+                                )
+                            )
+                            .matchedGeometryEffect(id: "tabPill", in: namespace)
+                    } else if hovering {
+                        Capsule().fill(ink.opacity(0.07))
+                    }
+                }
+                .contentShape(Capsule())
+                .animation(reduceMotion ? IslandMotion.reduced : IslandMotion.tab, value: on)
+                .animation(reduceMotion ? IslandMotion.reduced : IslandMotion.hover, value: hovering)
+        }
+        .buttonStyle(IslandPressStyle(highlight: false))
+        .onHover { hovering = $0 }
+        .help(title)
+        .accessibilityLabel(title)
+        .accessibilityAddTraits(on ? .isSelected : [])
+    }
+}
+
 /// The tools that are not pinned beside the notch, as labelled tiles.
 private struct MoreTools: View {
-    @Environment(\.islandPalette) private var look
     @ObservedObject private var island = IslandState.shared
 
     var body: some View {
         HStack(spacing: 8) {
             ForEach(island.moreTabs) { tab in
-                Button { island.tab = tab } label: {
-                    VStack(spacing: 7) {
-                        Image(systemName: tab.icon).font(.system(size: 20, weight: .medium))
-                        Text(tab.title).font(look.font(11, .medium))
-                    }
-                    .foregroundStyle(tab == island.tab ? look.accent : look.text)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .islandTile(look)
-                    .contentShape(Rectangle())
+                MoreToolTile(tab: tab, isSelected: tab == island.tab) {
+                    island.tab = tab
                 }
-                .buttonStyle(IslandPressStyle(highlight: false))
-                .accessibilityLabel(tab.title)
             }
         }
         .padding(.horizontal, 14)
         .padding(.bottom, 12)
+    }
+}
+
+private struct MoreToolTile: View {
+    @Environment(\.islandPalette) private var look
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var hovering = false
+
+    let tab: IslandTab
+    let isSelected: Bool
+    let action: () -> Void
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: look.tileRadius, style: .continuous)
+        Button(action: action) {
+            VStack(spacing: 7) {
+                Image(systemName: tab.icon).font(.system(size: 20, weight: .medium))
+                Text(tab.title).font(look.font(11, isSelected ? .semibold : .medium))
+            }
+            .foregroundStyle(isSelected ? look.accent : look.text.opacity(hovering ? 1 : 0.9))
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background {
+                ZStack {
+                    shape.fill(look.tileBacking)
+                    shape.fill(look.tileFill)
+                    if isSelected {
+                        shape.fill(look.accent.opacity(hovering ? 0.14 : 0.09))
+                    } else if hovering {
+                        shape.fill(look.text.opacity(0.06))
+                    }
+                }
+            }
+            .overlay {
+                if isSelected {
+                    shape.strokeBorder(look.accent.opacity(hovering ? 0.55 : 0.42), lineWidth: 0.75)
+                } else if hovering {
+                    shape.strokeBorder(
+                        LinearGradient(
+                            colors: [look.text.opacity(0.28), look.text.opacity(0.08)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        ),
+                        lineWidth: 0.5
+                    )
+                } else {
+                    shape.strokeBorder(look.hairline, lineWidth: 0.5)
+                }
+            }
+            .overlay(alignment: .topTrailing) {
+                if isSelected {
+                    Circle()
+                        .fill(look.accent)
+                        .frame(width: 5, height: 5)
+                        .padding(9)
+                }
+            }
+            .contentShape(shape)
+            .animation(reduceMotion ? IslandMotion.reduced : IslandMotion.hover, value: hovering)
+        }
+        .buttonStyle(IslandPressStyle(highlight: false))
+        .onHover { hovering = $0 }
+        .accessibilityLabel(tab.title)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }
 
@@ -280,11 +375,19 @@ private struct MoreTools: View {
 /// What shows either side of the notch while the island is resting.
 private struct CollapsedActivity: View {
     let notchWidth: CGFloat
+    @Environment(\.islandPalette) private var look
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject private var timer = TimerModule.shared
     @ObservedObject private var media = MediaModule.shared
+    @ObservedObject private var caffeine = CaffeineModule.shared
     @AppStorage("vinylArtwork") private var vinyl = true
 
+    private var mediaTint: Color {
+        media.artworkColour?.liftedForBlack().color ?? look.accent
+    }
+
     var body: some View {
+        let popTransition: AnyTransition = reduceMotion ? .opacity : .scale(scale: 0.4).combined(with: .opacity)
         HStack(spacing: 0) {
             Group {
                 if timer.isActive || timer.finished {
@@ -295,7 +398,7 @@ private struct CollapsedActivity: View {
                         .swapBlur(timer.finished)
                 } else if media.isPlaying {
                     if media.artwork != nil, vinyl {
-                        VinylArtwork(size: 20).transition(.scale(scale: 0.4).combined(with: .opacity))
+                        VinylArtwork(size: 20).transition(popTransition)
                     } else if let artwork = media.artwork {
                         Image(nsImage: artwork).resizable().aspectRatio(contentMode: .fill)
                             .frame(width: 18, height: 18)
@@ -303,8 +406,13 @@ private struct CollapsedActivity: View {
                     } else {
                         Image(systemName: "music.note")
                             .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(.pink)
+                            .foregroundStyle(mediaTint)
                     }
+                } else if caffeine.isActive {
+                    Image(systemName: "cup.and.saucer.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(look.accent)
+                        .transition(popTransition)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -318,33 +426,72 @@ private struct CollapsedActivity: View {
                         .font(.system(size: 11, weight: .semibold, design: .rounded))
                         .monospacedDigit()
                         .contentTransition(.numericText(countsDown: true))
-                        .animation(IslandMotion.quick, value: timer.remaining.rounded(.up))
+                        .animation(reduceMotion ? IslandMotion.reduced : IslandMotion.quick, value: timer.remaining.rounded(.up))
                         .foregroundStyle(timer.finished ? Color.orange : Color.white.opacity(0.85))
                 } else if media.isPlaying {
-                    PlayingBars().transition(.scale(scale: 0.4).combined(with: .opacity))
+                    PlayingBars(colour: mediaTint).transition(popTransition)
+                } else if caffeine.isActive {
+                    if let expiresAt = caffeine.expiresAt {
+                        TimelineView(.everyMinute) { context in
+                            Text(CaffeineModule.formatRemaining(max(0, ceil(expiresAt.timeIntervalSince(context.date)))))
+                                .font(look.roundedFont(11, .semibold))
+                                .monospacedDigit()
+                                .foregroundStyle(look.accent)
+                                .lineLimit(1)
+                        }
+                        .transition(popTransition)
+                    } else {
+                        Text("Awake")
+                            .font(look.roundedFont(11, .semibold))
+                            .foregroundStyle(look.accent)
+                            .lineLimit(1)
+                            .transition(popTransition)
+                    }
                 }
             }
             .frame(maxWidth: .infinity, alignment: .trailing)
             .padding(.trailing, 8)
         }
-        .animation(IslandMotion.stretch.delay(0.08), value: media.isPlaying)
-        .animation(IslandMotion.stretch.delay(0.08), value: timer.isActive)
+        .animation(reduceMotion ? IslandMotion.reduced : IslandMotion.stretch.delay(0.08), value: media.isPlaying)
+        .animation(reduceMotion ? IslandMotion.reduced : IslandMotion.stretch.delay(0.08), value: timer.isActive)
+        .animation(reduceMotion ? IslandMotion.reduced : IslandMotion.stretch.delay(0.08), value: caffeine.isActive)
     }
 }
 
-/// Three little bars that bounce while music plays.
+/// Four little bars that bounce while music plays.
 private struct PlayingBars: View {
+    let colour: Color
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private static let restingHeights: [CGFloat] = [5.5, 11, 7.5, 9.5]
+    private static let speeds: [Double] = [3.1, 4.3, 3.6, 4.9]
+    private static let phases: [Double] = [0.0, 1.4, 2.7, 4.1]
+
     var body: some View {
-        TimelineView(.animation(minimumInterval: 0.12)) { context in
-            let t = context.date.timeIntervalSinceReferenceDate
+        if reduceMotion {
             HStack(alignment: .center, spacing: 2) {
                 ForEach(0..<4, id: \.self) { i in
                     Capsule()
-                        .fill(Color.pink)
-                        .frame(width: 2.5, height: 4 + 8 * abs(sin(t * (2.2 + Double(i) * 0.7) + Double(i))))
+                        .fill(colour)
+                        .frame(width: 2.5, height: Self.restingHeights[i])
                 }
             }
             .frame(height: 14)
+        } else {
+            TimelineView(.animation(minimumInterval: 0.05)) { context in
+                let t = context.date.timeIntervalSinceReferenceDate
+                HStack(alignment: .center, spacing: 2) {
+                    ForEach(0..<4, id: \.self) { i in
+                        let wave = 0.5 + 0.5 * sin(t * Self.speeds[i] + Self.phases[i])
+                        let ripple = 0.5 + 0.5 * cos(t * (Self.speeds[i] * 0.53) + Self.phases[i] * 0.7)
+                        let level = 0.15 + 0.85 * (wave * 0.65 + ripple * 0.35)
+                        Capsule()
+                            .fill(colour)
+                            .frame(width: 2.5, height: 3.5 + 9.0 * level)
+                    }
+                }
+                .frame(height: 14)
+            }
         }
     }
 }
@@ -371,11 +518,12 @@ private struct MediaTab: View {
                             .font(look.font(9.5, .medium))
                             .foregroundStyle(look.secondary)
                             .lineLimit(1)
-                            .padding(.horizontal, 6).padding(.vertical, 1.5)
+                            .padding(.horizontal, 6.5).padding(.vertical, 2)
                             .background(Capsule().fill(look.fill))
+                            .overlay(Capsule().strokeBorder(look.hairline, lineWidth: 0.5))
                             .fixedSize()
                     }
-                    MediaButton(icon: "arrow.up.left.and.arrow.down.right", label: "Show full screen", size: 10) {
+                    MediaButton(icon: "arrow.up.left.and.arrow.down.right", label: "Show full screen", size: 11) {
                         NowPlayingScreen.shared.open()
                     }
                 }
@@ -385,19 +533,20 @@ private struct MediaTab: View {
                     .lineLimit(1)
                 ScrubBar()
                     .padding(.top, 3)
-                HStack(spacing: 16) {
+                HStack(spacing: 14) {
                     MediaButton(icon: "shuffle", label: media.canShuffle ? "Shuffle" : "Shuffle is not available for this app",
                                 size: 11, active: media.shuffle == true) { media.toggleShuffle() }
                         .disabled(!media.canShuffle)
                     Spacer(minLength: 0)
                     MediaButton(icon: "backward.fill", label: "Previous track") { media.previous() }
-                    MediaButton(icon: media.isPlaying ? "pause.fill" : "play.fill", label: "Play or pause", size: 19) { media.playPause() }
+                    PlayPauseButton(isPlaying: media.isPlaying) { media.playPause() }
                     MediaButton(icon: "forward.fill", label: "Next track") { media.next() }
                     Spacer(minLength: 0)
                     MediaButton(icon: "repeat", label: media.canShuffle ? "Repeat" : "Repeat is not available for this app",
                                 size: 11, active: media.repeating == true) { media.toggleRepeat() }
                         .disabled(!media.canShuffle)
                 }
+                .padding(.top, 2)
             }
         }
         .padding(.horizontal, 14)
@@ -405,31 +554,91 @@ private struct MediaTab: View {
     }
 }
 
+private struct PlayPauseButton: View {
+    @Environment(\.islandPalette) private var look
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var hovering = false
+    let isPlaying: Bool
+    let action: () -> Void
+
+    var body: some View {
+        let icon = isPlaying ? "pause.fill" : "play.fill"
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(look.text)
+                .offset(x: isPlaying ? 0 : 1)
+                .frame(width: 34, height: 34)
+                .background {
+                    Circle().fill(hovering ? look.raised : look.fill)
+                }
+                .overlay {
+                    Circle().strokeBorder(look.hairline, lineWidth: 0.5)
+                }
+                .contentTransition(.symbolEffect(.replace))
+                .swapBlur(icon)
+                .contentShape(Circle())
+                .animation(reduceMotion ? IslandMotion.reduced : IslandMotion.quick, value: icon)
+                .animation(reduceMotion ? IslandMotion.reduced : IslandMotion.hover, value: hovering)
+        }
+        .buttonStyle(IslandPressStyle(highlight: false))
+        .onHover { hovering = $0 }
+        .help("Play or pause")
+        .accessibilityLabel("Play or pause")
+    }
+}
+
 /// The track's progress. Drag or click anywhere on it to jump.
 struct ScrubBar: View {
     @Environment(\.islandPalette) private var look
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject private var media = MediaModule.shared
     @State private var dragging: Double?
+    @State private var hovering = false
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 0.5)) { context in
+            let hasDuration = media.duration > 0
+            let isDragging = dragging != nil
             let position = dragging ?? media.position(at: context.date)
-            let fraction = media.duration > 0 ? min(1, max(0, position / media.duration)) : 0
+            let fraction = hasDuration ? min(1, max(0, position / media.duration)) : 0
+            let trackHeight: CGFloat = isDragging ? 7 : (hovering && hasDuration ? 6 : 4)
+            let showThumb = (hovering || isDragging) && hasDuration
+            let thumbSize: CGFloat = isDragging ? 11 : 9
+
             HStack(spacing: 7) {
                 Text(Self.clock(position)).lineLimit(1).fixedSize().frame(minWidth: 34, alignment: .leading)
                 GeometryReader { geo in
+                    let fillWidth = fraction > 0 ? max(trackHeight, geo.size.width * fraction) : 0
+                    let thumbOffset = min(
+                        max(0, geo.size.width * fraction - thumbSize / 2),
+                        max(0, geo.size.width - thumbSize)
+                    )
                     ZStack(alignment: .leading) {
-                        Capsule().fill(look.fill)
-                        Capsule().fill(look.accent).frame(width: max(4, geo.size.width * fraction))
+                        Capsule()
+                            .fill(look.fill)
+                            .frame(height: trackHeight)
+                        Capsule()
+                            .fill(look.accent)
+                            .frame(width: fillWidth, height: trackHeight)
+                        if showThumb {
+                            Circle()
+                                .fill(look.text)
+                                .frame(width: thumbSize, height: thumbSize)
+                                .shadow(color: .black.opacity(0.4), radius: 2, y: 1)
+                                .offset(x: thumbOffset)
+                                .transition(.opacity.combined(with: .scale(scale: reduceMotion ? 1 : 0.6)))
+                        }
                     }
-                    .frame(height: dragging == nil ? 4 : 7)
-                    .animation(IslandMotion.quick, value: dragging != nil)
                     .frame(maxHeight: .infinity)
                     .contentShape(Rectangle())
+                    .animation(reduceMotion ? IslandMotion.reduced : IslandMotion.quick, value: isDragging)
+                    .animation(reduceMotion ? IslandMotion.reduced : IslandMotion.hover, value: hovering)
+                    .onHover { hovering = $0 }
                     .gesture(
                         DragGesture(minimumDistance: 0)
                             .onChanged { value in
-                                guard media.duration > 0 else { return }
+                                guard hasDuration else { return }
                                 dragging = media.duration * min(1, max(0, value.location.x / geo.size.width))
                             }
                             .onEnded { _ in
@@ -439,12 +648,12 @@ struct ScrubBar: View {
                     )
                 }
                 .frame(height: 14)
-                Text(media.duration > 0 ? Self.clock(media.duration) : "–:––").lineLimit(1).fixedSize().frame(minWidth: 34, alignment: .trailing)
+                Text(hasDuration ? Self.clock(media.duration) : "–:––").lineLimit(1).fixedSize().frame(minWidth: 34, alignment: .trailing)
             }
             .font(look.font(9.5, .medium))
             .monospacedDigit()
             .foregroundStyle(look.secondary)
-            .opacity(media.duration > 0 ? 1 : 0.5)
+            .opacity(hasDuration ? 1 : 0.5)
         }
         .accessibilityLabel("Track progress")
     }
@@ -466,7 +675,7 @@ private struct TimerTab: View {
             VStack(alignment: .leading, spacing: 6) {
                 ZStack(alignment: .leading) {
                     if timer.finished {
-                        Text("Done").font(look.font(54, .semibold)).foregroundStyle(look.accent)
+                        Text("Done").font(look.roundedFont(54, .semibold)).foregroundStyle(look.accent)
                             .transition(reduceMotion ? .opacity : .focus(6).combined(with: .scale(scale: 0.9, anchor: .leading)))
                     } else {
                         // Each digit rolls to the next as it changes, like the system's own timers.
@@ -484,13 +693,17 @@ private struct TimerTab: View {
                 .animation(reduceMotion ? IslandMotion.reduced : IslandMotion.tab, value: timer.finished)
                 // How much of the timer is left.
                 GeometryReader { geo in
-                    let fraction = timer.total > 0 ? timer.remaining / timer.total : 0
+                    let fraction = timer.total > 0 ? min(1, max(0, timer.remaining / timer.total)) : 0
                     ZStack(alignment: .leading) {
                         Capsule().fill(look.fill)
-                        Capsule().fill(look.accent).frame(width: geo.size.width * fraction)
+                        Capsule()
+                            .fill(look.accent)
+                            .frame(width: geo.size.width * fraction)
+                            .shadow(color: look.accent.opacity(timer.isActive || timer.finished ? 0.32 : 0), radius: 3)
+                            .animation(reduceMotion ? IslandMotion.reduced : IslandMotion.level, value: fraction)
                     }
                 }
-                .frame(height: 4)
+                .frame(height: 4.5)
                 .accessibilityHidden(true)
             }
             .frame(width: 200, alignment: .leading)
@@ -498,9 +711,11 @@ private struct TimerTab: View {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 6) {
                     ForEach([1, 5, 10, 25], id: \.self) { minutes in
+                        let isSelected = timer.total > 0 && timer.total == Double(minutes * 60)
                         Button("\(minutes)m") { timer.start(minutes: Double(minutes)) }
-                            .buttonStyle(IslandChipStyle())
+                            .buttonStyle(IslandChipStyle(prominent: isSelected))
                             .accessibilityLabel("Start \(minutes) minute timer")
+                            .accessibilityAddTraits(isSelected ? .isSelected : [])
                     }
                 }
                 HStack(spacing: 6) {

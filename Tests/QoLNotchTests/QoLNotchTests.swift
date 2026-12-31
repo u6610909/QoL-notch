@@ -575,6 +575,40 @@ final class QoLNotchTests: XCTestCase {
         XCTAssertEqual(palette.inner(30), 4)
     }
 
+    func testDesignSystemTypographyAndNotchShape() {
+        let palette = IslandPalette()
+        // Optical scale must preserve distinct steps below 16pt and rounded vs default faces.
+        XCTAssertNotEqual(palette.font(15, .semibold), palette.font(12))
+        XCTAssertNotEqual(palette.font(15, .semibold), palette.font(13, .semibold))
+        XCTAssertNotEqual(palette.font(12), palette.font(13))
+        XCTAssertEqual(palette.font(8), palette.font(9.5))
+        XCTAssertNotEqual(palette.roundedFont(13, .semibold), palette.font(13, .semibold))
+        XCTAssertEqual(palette.font(16.25), palette.font(16.25))
+
+        // NotchShape clamps safely for zero radii and tiny rects without NaN or infinite coordinates.
+        let cases: [(NotchShape, CGRect)] = [
+            (NotchShape(ear: 0, radius: 0), CGRect(x: 0, y: 0, width: 120, height: 40)),
+            (NotchShape(ear: 10, radius: 20), CGRect(x: 0, y: 0, width: 4, height: 4)),
+            (NotchShape(ear: 10, radius: 20), CGRect(x: 0, y: 0, width: 1, height: 1)),
+            (NotchShape(ear: -5, radius: -5), CGRect(x: 0, y: 0, width: 80, height: 30)),
+            (NotchShape(ear: 10, radius: 20), CGRect(x: 0, y: 0, width: 475, height: 150)),
+        ]
+        for (shape, rect) in cases {
+            let path = shape.path(in: rect)
+            XCTAssertFalse(path.isEmpty, "Path should not be empty for \(rect)")
+            let box = path.boundingRect
+            XCTAssertTrue(box.minX.isFinite && box.minY.isFinite && box.width.isFinite && box.height.isFinite)
+            XCTAssertGreaterThanOrEqual(box.minX, rect.minX - 0.01)
+            XCTAssertLessThanOrEqual(box.maxX, rect.maxX + 0.01)
+            XCTAssertGreaterThanOrEqual(box.minY, rect.minY - 0.01)
+            XCTAssertLessThanOrEqual(box.maxY, rect.maxY + 0.01)
+        }
+        XCTAssertEqual(IslandPalette.concentric(outer: 24, padding: 12), 12)
+        var p = IslandPalette()
+        p.tileRadius = 16
+        XCTAssertEqual(p.inner(6), 10)
+    }
+
     // MARK: Themes
 
     func testPresetsStayReadableOnBlack() {
@@ -700,5 +734,206 @@ final class QoLNotchTests: XCTestCase {
         XCTAssertEqual(up.code, 3); XCTAssertFalse(up.down)
         let held = MediaKeyTap.decode(data1: (1 << 16) | (0x0A << 8) | 1)
         XCTAssertTrue(held.down); XCTAssertTrue(held.isRepeat)
+    }
+
+    // MARK: Wave 3 feature packs
+
+    func testStageNotesAreCuesAndSkippedByMatchersAndETA() {
+        let englishScript = "Hello [pause] world today"
+        let englishWords = Tokenizer.tokenize(englishScript)
+        XCTAssertEqual(englishWords.count, 4)
+        XCTAssertTrue(englishWords[1].isCue)
+        XCTAssertEqual(englishWords[1].norm, "")
+        XCTAssertFalse(englishWords[1].glue)
+        XCTAssertEqual(englishWords[1].text, "[pause]")
+
+        // English matcher skips over [pause] both on multi-word and single-word lookahead.
+        XCTAssertEqual(Matcher.advanceByWords(words: englishWords, current: 0, tail: ["hello", "world"]), 3)
+        XCTAssertEqual(Matcher.advanceByWords(words: englishWords, current: 1, tail: ["world"]), 3)
+
+        let thaiScript = "สวัสดีครับ [พักหายใจ] วันนี้ผมจะมานำเสนอโครงงาน"
+        let thaiWords = Tokenizer.tokenize(thaiScript)
+        let thaiCue = thaiWords.first { $0.text == "[พักหายใจ]" }
+        XCTAssertNotNil(thaiCue)
+        XCTAssertTrue(thaiCue?.isCue == true)
+        XCTAssertEqual(thaiCue?.norm, "")
+        let thaiResult = follow(script: thaiScript, spoken: "สวัสดีครับวันนี้ผมจะมานำเสนอโครงงาน")
+        XCTAssertEqual(thaiResult.position, thaiResult.count)
+
+        // RehearsalReport excludes cues from totalWords and wordsSpoken.
+        let report = RehearsalReport.build(
+            words: englishWords,
+            events: [(1, 1), (3, 3), (5, 4)],
+            startPosition: 0,
+            duration: 5,
+            transcript: "hello world today",
+            scriptText: englishScript
+        )
+        XCTAssertEqual(report.totalWords, 3)
+        XCTAssertEqual(report.wordsSpoken, 3)
+        XCTAssertTrue(report.finished)
+
+        // ETA and live WPM thresholds.
+        XCTAssertEqual(PrompterModel.estimatedRemainingSeconds(wordsRemaining: 150, wpm: 150), 60)
+        XCTAssertEqual(PrompterModel.estimatedRemainingSeconds(wordsRemaining: 75, wpm: 150), 30)
+        XCTAssertEqual(PrompterModel.estimatedRemainingSeconds(wordsRemaining: 0, wpm: 150), 0)
+        XCTAssertEqual(PrompterModel.estimatedRemainingSeconds(wordsRemaining: 100, wpm: 0), 0)
+        XCTAssertNil(RehearsalRecorder.wordsPerMinute(spoken: 3, elapsed: 5))
+        XCTAssertNil(RehearsalRecorder.wordsPerMinute(spoken: 4, elapsed: 2.9))
+        XCTAssertEqual(RehearsalRecorder.wordsPerMinute(spoken: 4, elapsed: 3.0), 80)
+        XCTAssertEqual(RehearsalRecorder.wordsPerMinute(spoken: 30, elapsed: 12.0), 150)
+    }
+
+    func testNotchGestureRecognizerSwipesCollapsesAndScrollsVolume() {
+        func makeInput(
+            dx: CGFloat = 0,
+            dy: CGFloat = 0,
+            phase: NSEvent.Phase = [],
+            momentum: NSEvent.Phase = [],
+            natural: Bool = true,
+            center: Bool = false,
+            topStrip: Bool = true,
+            expanded: Bool = true,
+            horizBody: Bool = false,
+            vertBody: Bool = false,
+            volumePeek: Bool = false
+        ) -> NotchGestureRecognizer.Input {
+            NotchGestureRecognizer.Input(
+                deltaX: dx,
+                deltaY: dy,
+                phase: phase,
+                momentumPhase: momentum,
+                isDirectionInvertedFromDevice: natural,
+                inCenterNotchBand: center,
+                inTopStrip: topStrip,
+                expanded: expanded,
+                allowsHorizontalBodySwipe: horizBody,
+                allowsVerticalBodyCollapse: vertBody,
+                volumePeekVisible: volumePeek
+            )
+        }
+
+        // Horizontal swipe switches tab once per .began/.changed gesture and ignores momentum.
+        var rec = NotchGestureRecognizer()
+        XCTAssertEqual(rec.handle(makeInput(dx: -20, phase: .began)), .none)
+        XCTAssertEqual(rec.handle(makeInput(dx: -20, phase: .changed)), .switchTab(1))
+        XCTAssertEqual(rec.handle(makeInput(dx: -45, phase: .changed)), .none)
+        XCTAssertEqual(rec.handle(makeInput(dx: -60, momentum: .changed)), .none)
+        XCTAssertEqual(rec.handle(makeInput(phase: .ended)), .none)
+        XCTAssertEqual(rec.handle(makeInput(dx: 40, phase: .began)), .switchTab(-1))
+        XCTAssertEqual(rec.handle(makeInput(dx: 40, phase: .changed)), .none)
+        XCTAssertEqual(rec.handle(makeInput(phase: .ended)), .none)
+
+        // Upward finger swipe collapses in both natural (true) and classic (false) scroll directions.
+        XCTAssertEqual(rec.handle(makeInput(dy: -40, phase: .began, natural: true)), .collapse)
+        XCTAssertEqual(rec.handle(makeInput(phase: .ended, natural: true)), .none)
+        XCTAssertEqual(rec.handle(makeInput(dy: 40, phase: .began, natural: false)), .collapse)
+        XCTAssertEqual(rec.handle(makeInput(phase: .ended, natural: false)), .none)
+
+        // Center-notch vertical scroll scrubs volume and clamps delta to [-0.12, 0.12].
+        XCTAssertEqual(rec.handle(makeInput(dy: -10, phase: .changed, natural: true, center: true)), .adjustVolume(0.045))
+        XCTAssertEqual(rec.handle(makeInput(dy: -100, phase: .changed, natural: true, center: true)), .adjustVolume(0.12))
+        XCTAssertEqual(rec.handle(makeInput(dy: 100, phase: .changed, natural: true, center: true)), .adjustVolume(-0.12))
+        XCTAssertEqual(rec.handle(makeInput(dy: -40, momentum: .changed, natural: true, center: true)), .none)
+    }
+
+    func testCalendarDetectsMeetingLinksAndCountdowns() {
+        let zoom = CalendarModule.detectMeeting(url: URL(string: "https://us02web.zoom.us/j/123456"), location: nil, notes: nil)
+        XCTAssertEqual(zoom?.provider, .zoom)
+        let zoomApp = CalendarModule.detectMeeting(url: nil, location: nil, notes: "Open zoommtg://zoom.us/join?confno=123456 now")
+        XCTAssertEqual(zoomApp?.provider, .zoom)
+        let meet = CalendarModule.detectMeeting(url: nil, location: "https://meet.google.com/abc-defg-hij", notes: nil)
+        XCTAssertEqual(meet?.provider, .meet)
+        let teams = CalendarModule.detectMeeting(url: URL(string: "https://teams.microsoft.com/l/meetup-join/123"), location: nil, notes: nil)
+        XCTAssertEqual(teams?.provider, .teams)
+        let webex = CalendarModule.detectMeeting(url: URL(string: "https://company.webex.com/meet/room"), location: nil, notes: nil)
+        XCTAssertEqual(webex?.provider, .webex)
+        let discord = CalendarModule.detectMeeting(url: URL(string: "https://discord.gg/qolnotch"), location: nil, notes: nil)
+        XCTAssertEqual(discord?.provider, .discord)
+        let slack = CalendarModule.detectMeeting(url: URL(string: "https://app.slack.com/huddle/T123/C456"), location: nil, notes: nil)
+        XCTAssertEqual(slack?.provider, .slack)
+
+        XCTAssertNil(CalendarModule.detectMeeting(url: URL(string: "https://github.com/u6610909/algorithmic-visualizer"), location: nil, notes: nil))
+        XCTAssertNil(CalendarModule.detectMeeting(url: nil, location: "https://docs.google.com/document/d/abc", notes: nil))
+
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        XCTAssertEqual(CalendarModule.countdownText(for: now.addingTimeInterval(-300), end: now.addingTimeInterval(1500), allDay: false, now: now), "Now")
+        XCTAssertEqual(CalendarModule.countdownText(for: now.addingTimeInterval(8 * 60), end: nil, allDay: false, now: now), "in 8m")
+        XCTAssertEqual(CalendarModule.countdownText(for: now.addingTimeInterval(90 * 60), end: nil, allDay: false, now: now), "in 1h 30m")
+        XCTAssertNil(CalendarModule.countdownText(for: now.addingTimeInterval(8 * 60), end: nil, allDay: true, now: now))
+        XCTAssertNil(CalendarModule.countdownText(for: now.addingTimeInterval(4 * 3600), end: nil, allDay: false, now: now))
+        XCTAssertNil(CalendarModule.countdownText(for: now.addingTimeInterval(-7200), end: now.addingTimeInterval(-3600), allDay: false, now: now))
+    }
+
+    func testClipboardPinsFiltersBackwardCompatAndShelfZip() throws {
+        // Legacy JSON lacking `isPinned` decodes cleanly with default false.
+        let legacyJSON = #"{"id":"11111111-1111-1111-1111-111111111111","text":"legacy","fingerprint":"abc","date":0}"#
+        let decoded = try JSONDecoder().decode(Clip.self, from: Data(legacyJSON.utf8))
+        XCTAssertEqual(decoded.text, "legacy")
+        XCTAssertFalse(decoded.isPinned)
+
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("qolnotch-wave3-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+
+        // Pinned clip survives more than 30 unpinned inserts.
+        let board = ClipboardModule(directory: folder.appendingPathComponent("clips", isDirectory: true), watching: false)
+        board.add(text: "https://example.com/pinned")
+        let pinnedClip = try XCTUnwrap(board.items.first)
+        board.togglePin(pinnedClip)
+        let picture = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 4, pixelsHigh: 4, bitsPerSample: 8, samplesPerPixel: 4,
+                                       hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+        board.add(png: try XCTUnwrap(picture.representation(using: .png, properties: [:])))
+        for idx in 1...32 {
+            board.add(text: "clip \(idx)")
+        }
+        XCTAssertTrue(board.items.contains { $0.text == "https://example.com/pinned" && $0.isPinned })
+        XCTAssertEqual(board.items.filter { !$0.isPinned }.count, ClipboardModule.limit)
+
+        // Filtering across categories and query with pinned sorted first.
+        let sample = [
+            Clip(text: "plain note alpha", fingerprint: "1"),
+            Clip(text: "https://meet.google.com/abc", fingerprint: "2", isPinned: true),
+            Clip(image: "shot.png", fingerprint: "3"),
+            Clip(text: "alpha link https://example.com", fingerprint: "4"),
+            Clip(text: "https://github.com/org/repo", fingerprint: "5"),
+        ]
+        XCTAssertEqual(ClipboardModule.filtered(sample, query: "", filter: .all).first?.fingerprint, "2")
+        XCTAssertEqual(ClipboardModule.filtered(sample, query: "", filter: .pinned).map(\.fingerprint), ["2"])
+        XCTAssertEqual(ClipboardModule.filtered(sample, query: "", filter: .links).map(\.fingerprint), ["2", "5"])
+        XCTAssertEqual(ClipboardModule.filtered(sample, query: "", filter: .images).map(\.fingerprint), ["3"])
+        XCTAssertEqual(ClipboardModule.filtered(sample, query: "", filter: .text).map(\.fingerprint), ["1", "4"])
+        XCTAssertEqual(ClipboardModule.filtered(sample, query: "alpha", filter: .all).map(\.fingerprint), ["1", "4"])
+        XCTAssertEqual(ClipboardModule.filtered(sample, query: "screenshot", filter: .all).map(\.fingerprint), ["3"])
+
+        // ShelfModule.uniqueZipURL + createZip.
+        let fileA = folder.appendingPathComponent("notes.txt")
+        let fileB = folder.appendingPathComponent("data.csv")
+        try Data("hello shelf".utf8).write(to: fileA)
+        try Data("a,b\n1,2\n".utf8).write(to: fileB)
+
+        let singleZip = ShelfModule.uniqueZipURL(for: [fileA], in: folder)
+        XCTAssertEqual(singleZip.lastPathComponent, "notes.zip")
+        try ShelfModule.createZip(of: [fileA], to: singleZip)
+        let singleSize = try FileManager.default.attributesOfItem(atPath: singleZip.path)[.size] as? Int ?? 0
+        XCTAssertGreaterThan(singleSize, 0)
+        XCTAssertEqual(ShelfModule.uniqueZipURL(for: [fileA], in: folder).lastPathComponent, "notes-2.zip")
+
+        let multiZip = ShelfModule.uniqueZipURL(for: [fileA, fileB], in: folder)
+        XCTAssertEqual(multiZip.lastPathComponent, "Shelf-Archive.zip")
+        try ShelfModule.createZip(of: [fileA, fileB], to: multiZip)
+        let multiSize = try FileManager.default.attributesOfItem(atPath: multiZip.path)[.size] as? Int ?? 0
+        XCTAssertGreaterThan(multiSize, 0)
+    }
+
+    func testShortcutsListParsingAndCaffeineFormatting() {
+        let raw = "  Morning Brief  \n\n   \nFocus Mode\r\nExport PDF\n"
+        XCTAssertEqual(ShortcutsModule.parseShortcutList(raw), ["Morning Brief", "Focus Mode", "Export PDF"])
+        XCTAssertEqual(ShortcutsModule.parseShortcutList("  \n\t\n"), [])
+
+        XCTAssertEqual(CaffeineModule.formatRemaining(3661), "1h 1m")
+        XCTAssertEqual(CaffeineModule.formatRemaining(1800), "30m")
+        XCTAssertEqual(CaffeineModule.formatRemaining(45), "45s")
+        XCTAssertEqual(CaffeineModule.formatRemaining(-5), "0s")
     }
 }

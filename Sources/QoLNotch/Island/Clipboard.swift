@@ -4,6 +4,10 @@ import CryptoKit
 
 /// One thing that was copied: a piece of text, or a picture such as a screenshot.
 struct Clip: Identifiable, Codable, Equatable {
+    enum Kind: Equatable {
+        case text, link, image
+    }
+
     var id = UUID()
     var text: String?
     /// File name of the saved PNG, for a picture.
@@ -11,13 +15,58 @@ struct Clip: Identifiable, Codable, Equatable {
     /// Tells two copies of the same thing apart from two different things.
     var fingerprint: String
     var date = Date()
+    var isPinned: Bool = false
+
+    enum CodingKeys: String, CodingKey {
+        case id, text, image, fingerprint, date, isPinned
+    }
+
+    init(id: UUID = UUID(), text: String? = nil, image: String? = nil, fingerprint: String, date: Date = Date(), isPinned: Bool = false) {
+        self.id = id
+        self.text = text
+        self.image = image
+        self.fingerprint = fingerprint
+        self.date = date
+        self.isPinned = isPinned
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(UUID.self, forKey: .id)
+        text = try container.decodeIfPresent(String.self, forKey: .text)
+        image = try container.decodeIfPresent(String.self, forKey: .image)
+        fingerprint = try container.decode(String.self, forKey: .fingerprint)
+        date = try container.decode(Date.self, forKey: .date)
+        isPinned = try container.decodeIfPresent(Bool.self, forKey: .isPinned) ?? false
+    }
 
     var isImage: Bool { image != nil }
+
+    /// A valid single-token HTTP/HTTPS URL with a non-empty host, if this text clip is a link.
+    var linkURL: URL? {
+        guard !isImage, let raw = text?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+        guard raw.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else { return nil }
+        guard let url = URL(string: raw),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let host = url.host, !host.isEmpty else { return nil }
+        return url
+    }
+
+    var kind: Kind {
+        if isImage { return .image }
+        if linkURL != nil { return .link }
+        return .text
+    }
 }
 
 /// Recent copies, text and pictures, kept on this Mac so they are still there after a restart.
 /// Entries that password managers mark as private are never recorded.
 final class ClipboardModule: ObservableObject {
+    enum Filter: String, CaseIterable, Identifiable {
+        case all = "All", pinned = "Pinned", text = "Text", links = "Links", images = "Images"
+        var id: String { rawValue }
+    }
     static let shared = ClipboardModule(
         directory: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("QoL Notch/Clipboard", isDirectory: true),
@@ -201,12 +250,32 @@ final class ClipboardModule: ObservableObject {
     }
 
     private func insert(_ clip: Clip) {
+        let wasPinned = items.first(where: { $0.fingerprint == clip.fingerprint })?.isPinned ?? false
         var fresh = clip
         fresh.date = Date()
+        fresh.isPinned = clip.isPinned || wasPinned
         items.removeAll { $0.fingerprint == clip.fingerprint }
         items.insert(fresh, at: 0)
-        for dropped in items.dropFirst(Self.limit) { deleteFile(of: dropped) }
-        items = Array(items.prefix(Self.limit))
+        // Keep every pinned clip, plus up to `limit` unpinned clips.
+        var unpinnedCount = 0
+        var kept: [Clip] = []
+        for item in items {
+            if item.isPinned {
+                kept.append(item)
+            } else if unpinnedCount < Self.limit {
+                unpinnedCount += 1
+                kept.append(item)
+            } else {
+                deleteFile(of: item)
+            }
+        }
+        items = kept
+        save()
+    }
+
+    func togglePin(_ clip: Clip) {
+        guard let index = items.firstIndex(where: { $0.id == clip.id }) else { return }
+        items[index].isPinned.toggle()
         save()
     }
 
@@ -220,6 +289,36 @@ final class ClipboardModule: ObservableObject {
         items.forEach(deleteFile)
         items = []
         save()
+    }
+
+    /// Removes only unpinned clips and their image files, keeping pinned entries intact.
+    func clearUnpinned() {
+        let dropped = items.filter { !$0.isPinned }
+        dropped.forEach(deleteFile)
+        items.removeAll { !$0.isPinned }
+        save()
+    }
+
+    /// Filters clips by category and case-insensitive search query, stably placing pinned clips first. Pure, for tests.
+    static func filtered(_ items: [Clip], query: String, filter: Filter) -> [Clip] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let matches = items.filter { clip in
+            let categoryOK: Bool
+            switch filter {
+            case .all: categoryOK = true
+            case .pinned: categoryOK = clip.isPinned
+            case .text: categoryOK = clip.kind == .text
+            case .links: categoryOK = clip.kind == .link
+            case .images: categoryOK = clip.isImage
+            }
+            guard categoryOK else { return false }
+            guard !trimmed.isEmpty else { return true }
+            if clip.isImage {
+                return "image screenshot picture".contains(trimmed)
+            }
+            return (clip.text ?? "").lowercased().contains(trimmed)
+        }
+        return matches.filter(\.isPinned) + matches.filter { !$0.isPinned }
     }
 
     private func deleteFile(of clip: Clip) {
@@ -302,9 +401,11 @@ final class ClipboardModule: ObservableObject {
 /// Recent copies as a row of cards: click one to copy it again, drag it out, or right-click to delete.
 struct ClipboardTab: View {
     @Environment(\.islandPalette) private var look
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject private var clipboard = ClipboardModule.shared
-    /// The card that was just copied, so it can say so for a moment.
-    @State private var justCopied: UUID?
+    @State private var query = ""
+    @State private var filter: ClipboardModule.Filter = .all
+    @FocusState private var searching: Bool
 
     var body: some View {
         Group {
@@ -319,38 +420,154 @@ struct ClipboardTab: View {
                              detail: "Copy some text, or take a screenshot to the clipboard with Control-Shift-Command-4, and it appears here.",
                              button: "Turn Off") { clipboard.enabled = false }
             } else {
-                HStack(spacing: 8) {
-                    if let folder = clipboard.blockedFolder {
-                        // History still works for text; this only explains why screenshots are missing.
-                        Button { clipboard.allowScreenshotFolder() } label: {
-                            VStack(spacing: 6) {
-                                Image(systemName: "lock").font(.system(size: 16, weight: .medium))
-                                Text("Allow\nscreenshots").font(look.font(10, .medium)).multilineTextAlignment(.center)
+                let hasPinned = clipboard.items.contains(where: \.isPinned)
+                let visibleFilters = ClipboardModule.Filter.allCases.filter { $0 != .pinned || hasPinned || filter == .pinned }
+                let visible = ClipboardModule.filtered(clipboard.items, query: query, filter: filter)
+                VStack(spacing: 6) {
+                    controlBar(hasPinned: hasPinned, filters: visibleFilters)
+                    HStack(spacing: 8) {
+                        if let folder = clipboard.blockedFolder {
+                            // History still works for text; this only explains why screenshots are missing.
+                            Button { clipboard.allowScreenshotFolder() } label: {
+                                VStack(spacing: 6) {
+                                    Image(systemName: "lock").font(.system(size: 16, weight: .medium))
+                                    Text("Allow\nscreenshots").font(look.font(10, .medium)).multilineTextAlignment(.center)
+                                }
+                                .foregroundStyle(look.accent)
+                                .frame(width: 92)
+                                .frame(maxHeight: .infinity)
+                                .background(RoundedRectangle(cornerRadius: look.tileRadius, style: .continuous).fill(look.accent.opacity(0.14)))
+                                .overlay(RoundedRectangle(cornerRadius: look.tileRadius, style: .continuous)
+                                    .strokeBorder(look.accent.opacity(0.32), lineWidth: 0.5))
                             }
-                            .foregroundStyle(look.accent)
-                            .frame(width: 92)
-                            .frame(maxHeight: .infinity)
-                            .background(RoundedRectangle(cornerRadius: look.tileRadius, style: .continuous).fill(look.accent.opacity(0.14)))
+                            .buttonStyle(IslandPressStyle(highlight: false))
+                            .help("macOS is blocking QoL Notch from \(folder.lastPathComponent), where screenshots are saved. Click to allow it.")
                         }
-                        .buttonStyle(IslandPressStyle(highlight: false))
-                        .help("macOS is blocking QoL Notch from \(folder.lastPathComponent), where screenshots are saved. Click to allow it.")
-                    }
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            ForEach(clipboard.items) { clip in card(clip) }
+                        if visible.isEmpty {
+                            VStack(spacing: 5) {
+                                Image(systemName: "magnifyingglass")
+                                    .font(.system(size: 14, weight: .medium))
+                                    .foregroundStyle(look.secondary)
+                                Text("No matching clips")
+                                    .font(look.font(11.5, .medium))
+                                    .foregroundStyle(look.secondary)
+                                if !query.isEmpty || filter != .all {
+                                    Button("Clear Filter") {
+                                        query = ""
+                                        filter = .all
+                                    }
+                                    .buttonStyle(IslandChipStyle())
+                                }
+                            }
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .islandTile(look)
+                        } else {
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 8) {
+                                    ForEach(visible) { clip in
+                                        ClipboardCard(clip: clip)
+                                    }
+                                }
+                            }
+                            .contentMargins(.horizontal, 10, for: .scrollContent)
+                            .fadedEdges()
                         }
-                    }
-                    .contentMargins(.horizontal, 10, for: .scrollContent)
-                    .fadedEdges()
-                    VStack(spacing: 6) {
-                        sideButton("trash", "Delete all history") { clipboard.clear() }
-                        sideButton("power", "Turn clipboard history off") { clipboard.enabled = false }
                     }
                 }
             }
         }
         .padding(.horizontal, 14)
         .padding(.bottom, 12)
+        .onChange(of: searching) { _, active in
+            IslandState.shared.editing = active
+        }
+        .onDisappear {
+            IslandState.shared.editing = false
+        }
+    }
+
+    private func controlBar(hasPinned: Bool, filters: [ClipboardModule.Filter]) -> some View {
+        HStack(spacing: 6) {
+            HStack(spacing: 4) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(look.secondary)
+                TextField("Search…", text: $query)
+                    .textFieldStyle(.plain)
+                    .font(look.font(10.5))
+                    .foregroundStyle(look.text)
+                    .focused($searching)
+                if !query.isEmpty {
+                    Button { query = "" } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 10))
+                            .foregroundStyle(look.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Clear search")
+                    .accessibilityLabel("Clear search")
+                }
+            }
+            .padding(.horizontal, 8)
+            .frame(width: 148, height: 22)
+            .background(Capsule(style: .circular).fill(look.text.opacity(0.07)))
+            .overlay {
+                if searching {
+                    Capsule(style: .circular).strokeBorder(look.accent.opacity(0.6), lineWidth: 0.5)
+                } else {
+                    Capsule(style: .circular).strokeBorder(look.hairline, lineWidth: 0.5)
+                }
+            }
+
+            HStack(spacing: 4) {
+                ForEach(filters) { option in
+                    let selected = filter == option
+                    Button {
+                        withAnimation(reduceMotion ? IslandMotion.reduced : IslandMotion.quick) {
+                            filter = option
+                        }
+                    } label: {
+                        Text(option.rawValue)
+                            .font(look.roundedFont(9.5, selected ? .semibold : .medium))
+                            .foregroundStyle(selected ? look.onAccent : look.secondary)
+                            .padding(.horizontal, 7.5)
+                            .frame(height: 22)
+                            .background(Capsule(style: .circular).fill(selected ? look.accent : look.text.opacity(0.06)))
+                            .overlay {
+                                if !selected {
+                                    Capsule(style: .circular).strokeBorder(look.hairline, lineWidth: 0.5)
+                                }
+                            }
+                    }
+                    .buttonStyle(IslandPressStyle(highlight: false))
+                }
+            }
+
+            Spacer(minLength: 0)
+
+            HStack(spacing: 4) {
+                ClipboardBarIconButton(icon: "trash",
+                                       label: hasPinned ? "Clear unpinned history" : "Delete all history") {
+                    if hasPinned {
+                        clipboard.clearUnpinned()
+                    } else {
+                        clipboard.clear()
+                    }
+                }
+                .contextMenu {
+                    if hasPinned {
+                        Button("Clear Unpinned") { clipboard.clearUnpinned() }
+                        Button("Clear All (Including Pinned)", role: .destructive) { clipboard.clear() }
+                    } else {
+                        Button("Delete All History", role: .destructive) { clipboard.clear() }
+                    }
+                }
+                ClipboardBarIconButton(icon: "power", label: "Turn clipboard history off") {
+                    clipboard.enabled = false
+                }
+            }
+        }
+        .frame(height: 22)
     }
 
     private func screenshotNotice(_ folder: URL) -> some View {
@@ -358,52 +575,147 @@ struct ClipboardTab: View {
                      detail: "macOS is blocking QoL Notch from the \(folder.lastPathComponent) folder, where your screenshots are saved. Copied text and pictures still work.",
                      button: "Allow…") { clipboard.allowScreenshotFolder() }
     }
+}
 
-    private func card(_ clip: Clip) -> some View {
-        let copied = justCopied == clip.id
+private struct ClipboardCard: View {
+    @Environment(\.islandPalette) private var look
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ObservedObject private var clipboard = ClipboardModule.shared
+    let clip: Clip
+    @State private var copied = false
+    @State private var hovering = false
+
+    private var timestamp: String {
+        let elapsed = Date().timeIntervalSince(clip.date)
+        if elapsed < 45 { return "now" }
+        if elapsed < 3600 { return "\(Int(elapsed / 60))m" }
+        return clip.date.formatted(date: .omitted, time: .shortened)
+    }
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: look.tileRadius, style: .continuous)
+        let isLink = clip.kind == .link
+        let showPin = clip.isPinned || hovering
         return Button {
             clipboard.copy(clip)
-            withAnimation(.easeOut(duration: 0.18)) { justCopied = clip.id }
+            withAnimation(reduceMotion ? IslandMotion.reduced : IslandMotion.confirm) { copied = true }
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.1) {
-                withAnimation(.easeOut(duration: 0.25)) { if justCopied == clip.id { justCopied = nil } }
+                withAnimation(reduceMotion ? IslandMotion.reduced : IslandMotion.confirm) { copied = false }
             }
         } label: {
             ZStack {
                 Group {
                     if let image = clipboard.thumbnail(clip) {
-                        Image(nsImage: image).resizable().aspectRatio(contentMode: .fill)
+                        ZStack(alignment: .top) {
+                            Image(nsImage: image)
+                                .resizable()
+                                .aspectRatio(contentMode: .fill)
+                                .frame(width: 142)
+                                .frame(maxHeight: .infinity)
+                                .clipped()
+                            // Scrim behind the metadata strip so bright screenshots keep it readable.
+                            LinearGradient(colors: [Color.black.opacity(0.66), Color.black.opacity(0.18), .clear],
+                                           startPoint: .top, endPoint: .bottom)
+                                .frame(height: 30)
+                            metadataStrip(icon: "photo", iconTint: nil, label: timestamp, foreground: .white.opacity(0.88), reservePin: showPin)
+                                .padding(.horizontal, 8)
+                                .padding(.top, 5)
+                        }
                     } else {
-                        Text(clip.text ?? "")
-                            .font(look.font(11))
-                            .foregroundStyle(look.text.opacity(0.9))
-                            .lineLimit(6)
-                            .multilineTextAlignment(.leading)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                            .padding(9)
+                        VStack(alignment: .leading, spacing: 0) {
+                            metadataStrip(icon: isLink ? "link" : "doc.plaintext",
+                                          iconTint: isLink ? look.accent : nil,
+                                          label: timestamp,
+                                          foreground: look.secondary,
+                                          reservePin: showPin)
+                                .padding(.horizontal, 8)
+                                .padding(.top, 5)
+                                .padding(.bottom, 3)
+                            Rectangle()
+                                .fill(look.text.opacity(0.07))
+                                .frame(height: 0.5)
+                            Text(clip.text ?? "")
+                                .font(look.font(11))
+                                .foregroundStyle(look.text.opacity(0.9))
+                                .lineLimit(4)
+                                .lineSpacing(1)
+                                .multilineTextAlignment(.leading)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 5)
+                        }
                     }
                 }
-                .blur(radius: copied ? 6 : 0)
-                .opacity(copied ? 0.35 : 1)
+                .blur(radius: copied && !reduceMotion ? 6 : 0)
+                .opacity(copied ? 0.38 : 1)
+
                 if copied {
+                    Color.black.opacity(clip.isImage ? 0.52 : 0.38)
+                        .transition(.opacity)
                     Label("Copied", systemImage: "checkmark")
-                        .font(look.font(13, .semibold)).foregroundStyle(look.text)
-                        .transition(.opacity.combined(with: .scale(scale: 0.8)))
+                        .font(look.font(12, .semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4.5)
+                        .background(Capsule(style: .circular).fill(Color.black.opacity(0.55)))
+                        .overlay(Capsule(style: .circular).strokeBorder(Color.white.opacity(0.24), lineWidth: 0.5))
+                        .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.86)))
                 }
             }
-            .frame(width: 138)
+            .frame(width: 142)
             .frame(maxHeight: .infinity)
-            .background(look.fill)
-            .clipShape(RoundedRectangle(cornerRadius: look.tileRadius, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: look.tileRadius, style: .continuous).strokeBorder(look.hairline, lineWidth: 0.5))
-            .contentShape(Rectangle())
+            .background {
+                ZStack {
+                    shape.fill(look.tileBacking)
+                    shape.fill(look.tileFill)
+                    if hovering && !clip.isImage { shape.fill(look.text.opacity(0.045)) }
+                }
+            }
+            .clipShape(shape)
+            .overlay {
+                if hovering {
+                    shape.strokeBorder(look.text.opacity(0.30), lineWidth: 0.75)
+                } else if clip.isPinned {
+                    shape.strokeBorder(look.accent.opacity(0.42), lineWidth: 0.65)
+                } else {
+                    shape.strokeBorder(look.hairline, lineWidth: 0.5)
+                }
+            }
+            .contentShape(shape)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(IslandPressStyle(highlight: false))
+        .overlay(alignment: .topTrailing) {
+            Button {
+                withAnimation(reduceMotion ? IslandMotion.reduced : IslandMotion.quick) {
+                    clipboard.togglePin(clip)
+                }
+            } label: {
+                Image(systemName: clip.isPinned ? "pin.fill" : "pin")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(clip.isPinned ? look.accent : (clip.isImage ? Color.white.opacity(0.88) : look.secondary))
+                    .frame(width: 18, height: 18)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .padding(.top, 2.5)
+            .padding(.trailing, 4)
+            .opacity(showPin && !copied ? 1 : 0)
+            .allowsHitTesting(showPin && !copied)
+            .help(clip.isPinned ? "Unpin clip" : "Pin clip")
+            .accessibilityLabel(clip.isPinned ? "Unpin clip" : "Pin clip")
+        }
+        .animation(reduceMotion ? IslandMotion.reduced : IslandMotion.hover, value: hovering)
+        .onHover { hovering = $0 }
         .onDrag {
             if let url = clipboard.imageURL(clip) { return NSItemProvider(contentsOf: url) ?? NSItemProvider() }
             return NSItemProvider(object: (clip.text ?? "") as NSString)
         }
         .contextMenu {
             Button("Copy") { clipboard.copy(clip) }
+            if let url = clip.linkURL {
+                Button("Open Link") { NSWorkspace.shared.open(url) }
+            }
+            Button(clip.isPinned ? "Unpin" : "Pin") { clipboard.togglePin(clip) }
             if let url = clipboard.imageURL(clip) {
                 Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
             }
@@ -413,17 +725,48 @@ struct ClipboardTab: View {
         .accessibilityLabel(clip.isImage ? "Picture copied \(clip.date.formatted(date: .omitted, time: .shortened))" : (clip.text ?? ""))
     }
 
-    private func sideButton(_ icon: String, _ label: String, action: @escaping () -> Void) -> some View {
+    private func metadataStrip(icon: String, iconTint: Color?, label: String, foreground: Color, reservePin: Bool) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: icon)
+                .font(.system(size: 8.5, weight: .semibold))
+                .foregroundStyle(iconTint ?? foreground)
+            Text(label)
+                .font(look.roundedFont(9.5, .medium))
+                .monospacedDigit()
+            Spacer(minLength: 0)
+        }
+        .padding(.trailing, reservePin ? 16 : 0)
+        .foregroundStyle(foreground)
+    }
+}
+
+private struct ClipboardBarIconButton: View {
+    @Environment(\.islandPalette) private var look
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let icon: String
+    let label: String
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
         Button(action: action) {
             Image(systemName: icon)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(look.secondary)
-                .frame(width: 30)
-                .frame(maxHeight: .infinity)
-                .islandTile(look, radius: min(look.tileRadius, 10))
-                .contentShape(Rectangle())
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(hovering ? look.text : look.secondary)
+                .frame(width: 22, height: 22)
+                .background(Capsule(style: .circular).fill(look.text.opacity(hovering ? 0.12 : 0.06)))
+                .overlay {
+                    if hovering {
+                        Capsule(style: .circular).strokeBorder(look.text.opacity(0.28), lineWidth: 0.5)
+                    } else {
+                        Capsule(style: .circular).strokeBorder(look.hairline, lineWidth: 0.5)
+                    }
+                }
+                .contentShape(Capsule(style: .circular))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(IslandPressStyle(highlight: false))
+        .animation(reduceMotion ? IslandMotion.reduced : IslandMotion.hover, value: hovering)
+        .onHover { hovering = $0 }
         .help(label)
         .accessibilityLabel(label)
     }

@@ -11,6 +11,10 @@ enum IslandFeature: String, CaseIterable {
     case shelfOnDrag = "shelfOnDrag"
     case tonearm = "vinylTonearm"
     case lockScreenLargeCover = "lockScreenLargeCover"
+    case trackpadGestures = "trackpadGestures"
+    case prompterCountdown = "prompterCountdown"
+    case hoverPauseAutoScroll = "hoverPauseAutoScroll"
+    case keepAwakeWhileReading = "keepAwakeWhileReading"
 
     var defaultValue: Bool { self != .systemHUD }
     var isOn: Bool { UserDefaults.standard.object(forKey: rawValue) as? Bool ?? defaultValue }
@@ -18,7 +22,7 @@ enum IslandFeature: String, CaseIterable {
 
 /// A short message in the resting notch: it widens, says a few characters either side of the camera, then settles.
 struct Peek: Identifiable, Equatable {
-    enum Kind: String { case volume, brightness, lowBattery, timerDone, calendarSoon, charging, screenshot, shelfDrop }
+    enum Kind: String { case volume, brightness, lowBattery, timerDone, calendarSoon, charging, screenshot, shelfDrop, caffeine }
     enum Tint: Equatable { case white, accent, green, orange, red }
 
     var id = UUID()
@@ -36,12 +40,16 @@ struct Peek: Identifiable, Equatable {
     /// A 0...1 quantity the icon may draw; not shown as a bar.
     var amount: Double?
     var tint: Tint = .white
+    /// Optional pill button shown at the right edge of the detail row.
+    var actionTitle: String? = nil
+    var actionURL: URL? = nil
 
     /// Seconds on screen.
     var duration: TimeInterval {
         switch kind {
         case .volume, .brightness: 1.5
         case .screenshot: 1.6
+        case .caffeine: 2.0
         case .shelfDrop: 2.2
         case .charging: 3.0
         case .lowBattery, .timerDone: 4.0
@@ -57,6 +65,7 @@ struct Peek: Identifiable, Equatable {
         case .timerDone: 70
         case .calendarSoon: 60
         case .charging: 50
+        case .caffeine: 45
         case .screenshot: 40
         case .shelfDrop: 30
         }
@@ -65,7 +74,7 @@ struct Peek: Identifiable, Equatable {
     /// How long it may wait while the island is busy before it is no longer worth showing. 0: never waits.
     var patience: TimeInterval {
         switch kind {
-        case .volume, .brightness, .screenshot: 0
+        case .volume, .brightness, .screenshot, .caffeine: 0
         case .charging: 5
         case .shelfDrop: 6
         case .timerDone: 20
@@ -167,19 +176,49 @@ struct PeekView: View {
             .frame(height: inset)
 
             if let detail = peek.detail {
-                Text(detail)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(Color.white.opacity(0.85))
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .padding(.horizontal, 14)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: IslandState.peekDetailHeight)
-                    .transition(reduceMotion ? .opacity : .focus(4).combined(with: .offset(y: -4)))
+                let hasAction = peek.actionTitle != nil && peek.actionURL != nil
+                HStack(spacing: 8) {
+                    Text(detail)
+                        .font(look.font(11, .medium))
+                        .foregroundStyle(Color.white.opacity(0.86))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .frame(maxWidth: .infinity, alignment: hasAction ? .leading : .center)
+
+                    if let actionTitle = peek.actionTitle, let url = peek.actionURL {
+                        Button {
+                            NSWorkspace.shared.open(url)
+                            IslandState.shared.endPeek()
+                        } label: {
+                            Text(actionTitle)
+                                .font(look.font(10, .semibold))
+                                .foregroundStyle(look.onAccent)
+                                .lineLimit(1)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 2.5)
+                                .background(Capsule(style: .circular).fill(look.accent))
+                                .contentShape(Capsule(style: .circular))
+                        }
+                        .buttonStyle(IslandPressStyle(highlight: false))
+                        .fixedSize()
+                        .accessibilityLabel(actionTitle)
+                    }
+                }
+                .padding(.horizontal, 14)
+                .frame(maxWidth: .infinity)
+                .frame(height: IslandState.peekDetailHeight)
+                .overlay(alignment: .top) {
+                    Rectangle()
+                        .fill(Color.white.opacity(0.08))
+                        .frame(height: 0.5)
+                        .padding(.horizontal, 14)
+                }
+                .transition(reduceMotion ? .opacity : .focus(4).combined(with: .offset(y: -4)))
             }
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(label)
+        .peekAccessibilityAction(title: peek.actionTitle, url: peek.actionURL)
         .onAppear {
             if !reduceMotion { appeared = true }
             guard peek.kind != .volume, peek.kind != .brightness else { return }
@@ -236,11 +275,17 @@ struct PeekView: View {
     @ViewBuilder
     private var trailing: some View {
         if let level = peek.level {
+            let clamped = min(1, max(0, level))
             ZStack(alignment: .leading) {
-                Capsule().fill(Color.white.opacity(0.22))
-                Capsule().fill(colour).frame(width: max(4, Self.barWidth * min(1, max(0, level))))
+                Capsule()
+                    .fill(Color.white.opacity(0.18))
+                    .overlay(Capsule().strokeBorder(Color.white.opacity(0.10), lineWidth: 0.5))
+                Capsule()
+                    .fill(colour)
+                    .frame(width: clamped > 0 ? max(4.5, Self.barWidth * clamped) : 0)
+                    .shadow(color: colour.opacity(clamped > 0 ? 0.35 : 0), radius: 4)
             }
-            .frame(width: Self.barWidth, height: 4)
+            .frame(width: Self.barWidth, height: 4.5)
             .animation(reduceMotion ? IslandMotion.reduced : IslandMotion.level, value: level)
         } else if let value = peek.value {
             Text(value)
@@ -249,6 +294,21 @@ struct PeekView: View {
                 .foregroundStyle(Color.white.opacity(0.92))
                 .lineLimit(1)
                 .contentTransition(.numericText())
+                .animation(reduceMotion ? IslandMotion.reduced : IslandMotion.quick, value: value)
+        }
+    }
+}
+
+private extension View {
+    @ViewBuilder
+    func peekAccessibilityAction(title: String?, url: URL?) -> some View {
+        if let title, let url {
+            accessibilityAction(named: title) {
+                NSWorkspace.shared.open(url)
+                IslandState.shared.endPeek()
+            }
+        } else {
+            self
         }
     }
 }

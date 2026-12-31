@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 
 private func clock(_ seconds: Double) -> String {
     let s = Int(seconds.rounded())
@@ -8,6 +9,7 @@ private func clock(_ seconds: Double) -> String {
 /// Shows how the last run-through went, and how runs compare over time.
 struct RehearseView: View {
     @ObservedObject var model: PrompterModel
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         Form {
@@ -39,12 +41,13 @@ struct RehearseView: View {
 
             if let report = model.report {
                 Section("Last run") {
-                    HStack(spacing: 0) {
+                    HStack(spacing: 10) {
                         stat(clock(report.duration), "time", tint: timeTint(report))
                         stat("\(Int(report.wordsPerMinute.rounded()))", "words / min")
                         stat("\(report.pauses.count)", "long pauses")
                         stat("\(report.fillerCount)", "filler words")
                     }
+                    .padding(.vertical, 2)
                     if !report.finished {
                         Text("Stopped at word \(report.wordsSpoken) of \(report.totalWords).")
                             .font(.footnote).foregroundStyle(.secondary)
@@ -57,16 +60,14 @@ struct RehearseView: View {
                 if !report.sections.isEmpty {
                     Section("Time per section") {
                         ForEach(report.sections) { section in
-                            Button { model.jump(to: section.firstWord) } label: {
-                                HStack {
-                                    Text(section.title).lineLimit(1)
-                                    Spacer()
-                                    Text("\(section.words) words").foregroundStyle(.secondary)
-                                    Text(clock(section.seconds)).monospacedDigit().frame(width: 44, alignment: .trailing)
-                                }
-                                .contentShape(Rectangle())
+                            JumpRow(helpText: "Jump to the start of \"\(section.title)\"") {
+                                model.jump(to: section.firstWord)
+                            } label: {
+                                Text(section.title).lineLimit(1)
+                                Spacer()
+                                Text("\(section.words) words").foregroundStyle(.secondary)
+                                Text(clock(section.seconds)).monospacedDigit().frame(width: 44, alignment: .trailing)
                             }
-                            .buttonStyle(.plain)
                         }
                     }
                 }
@@ -74,16 +75,13 @@ struct RehearseView: View {
                 if !report.pauses.isEmpty {
                     Section("Where you paused") {
                         ForEach(report.pauses) { pause in
-                            Button { model.jump(to: pause.wordIndex) } label: {
-                                HStack {
-                                    Text("…\(pause.context)…").lineLimit(1)
-                                    Spacer()
-                                    Text(String(format: "%.1f s", pause.seconds)).monospacedDigit().foregroundStyle(.secondary)
-                                }
-                                .contentShape(Rectangle())
+                            JumpRow(helpText: "Jump to this spot") {
+                                model.jump(to: pause.wordIndex)
+                            } label: {
+                                Text("…\(pause.context)…").lineLimit(1)
+                                Spacer()
+                                Text(String(format: "%.1f s", pause.seconds)).monospacedDigit().foregroundStyle(.secondary)
                             }
-                            .buttonStyle(.plain)
-                            .help("Jump to this spot")
                         }
                     }
                 }
@@ -120,11 +118,21 @@ struct RehearseView: View {
     }
 
     private func stat(_ value: String, _ label: String, tint: Color = .primary) -> some View {
-        VStack(spacing: 2) {
-            Text(value).font(.system(size: 26, weight: .semibold, design: .rounded)).monospacedDigit().foregroundStyle(tint)
-            Text(label).font(.caption).foregroundStyle(.secondary)
+        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        return VStack(spacing: 3) {
+            Text(value)
+                .font(.system(size: 24, weight: .semibold, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(tint)
+            Text(label)
+                .font(.caption)
+                .foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity)
+        .padding(.vertical, 12)
+        .padding(.horizontal, 8)
+        .background(shape.fill(Color.primary.opacity(colorScheme == .dark ? 0.055 : 0.035)))
+        .overlay(shape.strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.08), lineWidth: 0.5))
     }
 
     private func timeTint(_ report: RehearsalReport) -> Color {
@@ -148,9 +156,45 @@ struct RehearseView: View {
     }
 }
 
+private struct JumpRow<Content: View>: View {
+    let helpText: String
+    let action: () -> Void
+    @ViewBuilder let label: () -> Content
+
+    @State private var hovering = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                label()
+                Image(systemName: "chevron.right")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(hovering ? .secondary : .tertiary)
+                    .offset(x: hovering && !reduceMotion ? 1.5 : 0)
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 4)
+            .background {
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(hovering ? Color.primary.opacity(0.06) : Color.clear)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .animation(reduceMotion ? IslandMotion.reduced : IslandMotion.hover, value: hovering)
+        .help(helpText)
+    }
+}
+
 /// Controls for the phone remote.
 struct RemoteView: View {
     @ObservedObject var remote = RemoteController.shared
+    @State private var copied = false
+    @State private var copyResetTask: Task<Void, Never>?
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Form {
@@ -161,22 +205,60 @@ struct RemoteView: View {
                     Text(error).foregroundStyle(.red).font(.callout)
                 }
                 if remote.enabled, let image = remote.qrCode, let url = remote.url {
-                    HStack(alignment: .top, spacing: 18) {
+                    let cardShape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    let qrShape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    HStack(alignment: .center, spacing: 18) {
                         Image(nsImage: image)
                             .interpolation(.none)
                             .resizable()
-                            .frame(width: 150, height: 150)
-                            .padding(8)
-                            .background(RoundedRectangle(cornerRadius: 10).fill(.white))
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("Scan with your phone's camera.")
-                            Text("No app to install. The phone must be on the same Wi-Fi as this Mac.")
-                                .font(.callout).foregroundStyle(.secondary)
-                            Text(url).font(.caption.monospaced()).textSelection(.enabled).foregroundStyle(.secondary)
+                            .frame(width: 142, height: 142)
+                            .padding(10)
+                            .background(qrShape.fill(.white))
+                            .overlay(qrShape.strokeBorder(Color.black.opacity(0.08), lineWidth: 0.5))
+                            .shadow(color: .black.opacity(colorScheme == .dark ? 0.28 : 0.08), radius: 5, y: 2)
+
+                        VStack(alignment: .leading, spacing: 10) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("Scan with your phone's camera")
+                                    .font(.headline)
+                                Text("No app to install. The phone must be on the same Wi-Fi as this Mac.")
+                                    .font(.callout)
+                                    .foregroundStyle(.secondary)
+                            }
+
+                            Text(url)
+                                .font(.caption.monospaced())
+                                .textSelection(.enabled)
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 5)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background {
+                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                        .fill(Color.primary.opacity(colorScheme == .dark ? 0.07 : 0.045))
+                                        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                            .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.08), lineWidth: 0.5))
+                                }
+
+                            Button {
+                                copyLink(url)
+                            } label: {
+                                Label(copied ? "Copied" : "Copy Link",
+                                      systemImage: copied ? "checkmark" : "doc.on.doc")
+                                    .frame(minWidth: 88)
+                            }
+                            .controlSize(.small)
+                            .animation(reduceMotion ? IslandMotion.reduced : IslandMotion.confirm, value: copied)
+
                             Text("The link holds a private code. Anyone with it can control the prompter until you turn this off.")
-                                .font(.footnote).foregroundStyle(.secondary)
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
                         }
                     }
+                    .padding(14)
+                    .background(cardShape.fill(Color.primary.opacity(colorScheme == .dark ? 0.05 : 0.03)))
+                    .overlay(cardShape.strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.08), lineWidth: 0.5))
+                    .padding(.vertical, 4)
                 } else if !remote.enabled {
                     Text("Start, pause, step and resize text from your phone's browser.")
                         .font(.callout).foregroundStyle(.secondary)
@@ -184,5 +266,25 @@ struct RemoteView: View {
             }
         }
         .formStyle(.grouped)
+        .onDisappear {
+            copyResetTask?.cancel()
+            copyResetTask = nil
+        }
+    }
+
+    private func copyLink(_ url: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(url, forType: .string)
+        withAnimation(reduceMotion ? IslandMotion.reduced : IslandMotion.confirm) {
+            copied = true
+        }
+        copyResetTask?.cancel()
+        copyResetTask = Task {
+            try? await Task.sleep(for: .seconds(1.8))
+            guard !Task.isCancelled else { return }
+            withAnimation(reduceMotion ? IslandMotion.reduced : IslandMotion.confirm) {
+                copied = false
+            }
+        }
     }
 }

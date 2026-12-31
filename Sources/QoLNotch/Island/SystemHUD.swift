@@ -128,10 +128,16 @@ final class SystemHUD {
         return AudioObjectIsPropertySettable(device, &address, &ok) == noErr && ok.boolValue
     }
 
-    private static func write<T>(_ device: AudioDeviceID, _ address: AudioObjectPropertyAddress, _ value: T) -> Bool {
+    private static func write(_ device: AudioDeviceID, _ address: AudioObjectPropertyAddress, _ value: UInt32) -> Bool {
         var address = address
         var value = value
-        return AudioObjectSetPropertyData(device, &address, 0, nil, UInt32(MemoryLayout<T>.size), &value) == noErr
+        return AudioObjectSetPropertyData(device, &address, 0, nil, UInt32(MemoryLayout<UInt32>.size), &value) == noErr
+    }
+
+    private static func write(_ device: AudioDeviceID, _ address: AudioObjectPropertyAddress, _ value: Float32) -> Bool {
+        var address = address
+        var value = value
+        return AudioObjectSetPropertyData(device, &address, 0, nil, UInt32(MemoryLayout<Float32>.size), &value) == noErr
     }
 
     private func stepVolume(up: Bool, fine: Bool) -> Bool {
@@ -143,6 +149,34 @@ final class SystemHUD {
         let next = Self.stepped(now, up: up, fine: fine)
         for address in addresses { _ = Self.write(device, address, Float32(next)) }
         DispatchQueue.main.async { self.volumeChanged(force: true) }
+        return true
+    }
+
+    /// Adjusts the default output volume by a relative delta (works even when `start()` was not called).
+    /// Positive deltas unmute when the output device exposes a settable mute property.
+    @discardableResult
+    func adjustVolume(by delta: Float) -> Bool {
+        guard delta.isFinite, let device = Self.defaultOutputDevice() else { return false }
+        let addresses = Self.volumeAddresses(device).filter { Self.settable(device, $0) }
+        guard !addresses.isEmpty, let now = Self.volume(of: device) else { return false }
+        let mute = Self.address(kAudioDevicePropertyMute, kAudioDevicePropertyScopeOutput)
+        var muted = Self.isMuted(device)
+        if delta > 0, muted, Self.settable(device, mute), Self.write(device, mute, UInt32(0)) {
+            muted = false
+        }
+        let next = min(1, max(0, now + delta))
+        var wrote = false
+        for address in addresses {
+            wrote = Self.write(device, address, Float32(next)) || wrote
+        }
+        guard wrote else { return false }
+        let update = {
+            self.lastVolume = next
+            self.lastMuted = muted
+            IslandState.shared.post(Peek(kind: .volume, icon: Self.volumeIcon(level: Double(next), muted: muted),
+                                         level: muted ? 0 : Double(next)))
+        }
+        if Thread.isMainThread { update() } else { DispatchQueue.main.async(execute: update) }
         return true
     }
 

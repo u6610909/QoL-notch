@@ -2,18 +2,127 @@ import AppKit
 import SwiftUI
 import Combine
 
-/// A borderless panel that may sit above the menu bar. It only takes the keyboard
-/// while the Notes tab is open, so typing a note works without stealing focus otherwise.
+/// A borderless panel that may sit above the menu bar. It only takes the keyboard while Notes,
+/// Clipboard, or the prompter editor is open, so typing works without stealing focus otherwise.
 final class NotchPanel: NSPanel {
     override var canBecomeKey: Bool {
         let island = IslandState.shared
-        return island.browsing && island.tab == .notes && !island.greeting
+        return island.browsing && (island.tab == .notes || island.tab == .clipboard || island.editing) && !island.greeting
     }
     override var canBecomeMain: Bool { false }
 
     // Allow the panel to be placed over the menu bar / notch area.
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
         frameRect
+    }
+}
+
+/// Recognizes trackpad two-finger scroll gestures over the docked notch without
+/// coupling gesture math to `NSEvent`.
+///
+/// Sign convention: AppKit sets `isDirectionInvertedFromDevice == true` for natural
+/// scrolling, where moving fingers **left** yields negative `scrollingDeltaX` and
+/// moving fingers **up** yields negative `scrollingDeltaY`. Classic scrolling
+/// (`false`) flips both signs. Multiplying by `isDirectionInvertedFromDevice ? 1 : -1`
+/// normalizes both modes into physical finger motion (`fingerX < 0` left,
+/// `fingerY < 0` up).
+struct NotchGestureRecognizer {
+    enum Action: Equatable {
+        case none
+        case switchTab(Int)
+        case collapse
+        case adjustVolume(Float)
+    }
+
+    struct Input {
+        var deltaX: CGFloat
+        var deltaY: CGFloat
+        var phase: NSEvent.Phase
+        var momentumPhase: NSEvent.Phase
+        var isDirectionInvertedFromDevice: Bool
+        var inCenterNotchBand: Bool
+        var inTopStrip: Bool
+        var expanded: Bool
+        var allowsHorizontalBodySwipe: Bool
+        var allowsVerticalBodyCollapse: Bool
+        var volumePeekVisible: Bool
+    }
+
+    private var accumX: CGFloat = 0
+    private var accumY: CGFloat = 0
+    private var latched = false
+
+    private static let horizontalThreshold: CGFloat = 36
+    private static let verticalCollapseThreshold: CGFloat = 34
+    private static let dominanceRatio: CGFloat = 1.35
+    private static let volumeScale: CGFloat = 0.0045
+    private static let maxVolumeDelta: Float = 0.12
+
+    mutating func handle(_ input: Input) -> Action {
+        if input.phase.contains(.began) {
+            reset()
+        }
+        if input.phase.contains(.ended) || input.phase.contains(.cancelled) {
+            reset()
+            return .none
+        }
+        // Ignore inertial momentum so volume stops cleanly when fingers lift and
+        // swipes cannot re-trigger after a flick.
+        guard input.momentumPhase.isEmpty else { return .none }
+
+        let sign: CGFloat = input.isDirectionInvertedFromDevice ? 1 : -1
+        let fingerX = input.deltaX * sign
+        let fingerY = input.deltaY * sign
+
+        // Continuous volume scrub when directly over the notch or while the volume
+        // peek is visible. Fingers moving up (`fingerY < 0`) raise volume.
+        if (input.inCenterNotchBand || input.volumePeekVisible),
+           abs(fingerY) > abs(fingerX) * 1.1,
+           fingerY != 0 {
+            let raw = Float((-fingerY) * Self.volumeScale)
+            let clamped = min(Self.maxVolumeDelta, max(-Self.maxVolumeDelta, raw))
+            if clamped != 0 {
+                return .adjustVolume(clamped)
+            }
+            return .none
+        }
+
+        // Handle discrete swipes only while unlatched so one swipe fires once.
+        guard !latched else { return .none }
+
+        let canSwitchTab = input.expanded && (input.inTopStrip || input.allowsHorizontalBodySwipe)
+        let canCollapse = input.expanded && (input.inTopStrip || input.allowsVerticalBodyCollapse)
+        guard canSwitchTab || canCollapse else { return .none }
+
+        accumX += fingerX
+        accumY += fingerY
+
+        if canCollapse,
+           accumY <= -Self.verticalCollapseThreshold,
+           abs(accumY) > abs(accumX) * Self.dominanceRatio {
+            accumX = 0
+            accumY = 0
+            latched = !input.phase.isEmpty
+            return .collapse
+        }
+
+        if canSwitchTab,
+           abs(accumX) >= Self.horizontalThreshold,
+           abs(accumX) > abs(accumY) * Self.dominanceRatio {
+            let step = accumX < 0 ? 1 : -1
+            accumX = 0
+            accumY = 0
+            latched = !input.phase.isEmpty
+            return .switchTab(step)
+        }
+
+        return .none
+    }
+
+    mutating func reset() {
+        accumX = 0
+        accumY = 0
+        latched = false
     }
 }
 
@@ -38,6 +147,7 @@ final class PanelController: NSObject, NSWindowDelegate {
     private var dragOrigin = NSPoint.zero
     /// The drag started on the island or the screenshot thumbnail: something is being dragged out, not in.
     private var dragFromIsland = false
+    private var gestures = NotchGestureRecognizer()
 
     private static let floatFrameKey = "floatFrame"
     private static let dockedKey = "docked"
@@ -102,6 +212,10 @@ final class PanelController: NSObject, NSWindowDelegate {
             NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
                 self?.mouseWentDown()
                 return event
+            } as Any,
+            NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
+                guard let self else { return event }
+                return self.handleScroll(event)
             } as Any,
         ]
         pointerTimer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in
@@ -179,6 +293,51 @@ final class PanelController: NSObject, NSWindowDelegate {
         )
         return NSRect(x: screen.frame.midX - size.width / 2, y: screen.frame.maxY - size.height,
                       width: size.width, height: size.height)
+    }
+
+    private func handleScroll(_ event: NSEvent) -> NSEvent? {
+        guard IslandFeature.trackpadGestures.isOn, model.docked, model.panelVisible else {
+            gestures.reset()
+            return event
+        }
+        let loc = NSEvent.mouseLocation
+        let rect = islandRect()
+        guard rect.insetBy(dx: -3, dy: -3).contains(loc) else {
+            gestures.reset()
+            return event
+        }
+        let inTopStrip = loc.y >= rect.maxY - island.inset - 4
+        let inCenterNotchBand = inTopStrip && abs(loc.x - rect.midX) <= island.notchWidth / 2 + 6
+        let expanded = island.isExpanded(listening: model.listening)
+        let allowsHorizontalBodySwipe = ![IslandTab.clipboard, .shelf, .apps, .shortcuts].contains(island.shownTab)
+        let allowsVerticalBodyCollapse = ![IslandTab.prompter, .calendar, .notes].contains(island.shownTab) && !island.editing
+        let volumePeekVisible = island.peek?.kind == .volume
+        let action = gestures.handle(.init(
+            deltaX: event.scrollingDeltaX,
+            deltaY: event.scrollingDeltaY,
+            phase: event.phase,
+            momentumPhase: event.momentumPhase,
+            isDirectionInvertedFromDevice: event.isDirectionInvertedFromDevice,
+            inCenterNotchBand: inCenterNotchBand,
+            inTopStrip: inTopStrip,
+            expanded: expanded,
+            allowsHorizontalBodySwipe: allowsHorizontalBodySwipe,
+            allowsVerticalBodyCollapse: allowsVerticalBodyCollapse,
+            volumePeekVisible: volumePeekVisible
+        ))
+        switch action {
+        case .none:
+            return event
+        case .switchTab(let delta):
+            island.stepPinnedTab(by: delta)
+            return nil
+        case .collapse:
+            island.collapse()
+            return nil
+        case .adjustVolume(let delta):
+            _ = SystemHUD.shared.adjustVolume(by: delta)
+            return nil
+        }
     }
 
     // MARK: A file drag anywhere

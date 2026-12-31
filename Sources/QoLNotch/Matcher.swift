@@ -23,15 +23,23 @@ enum Matcher {
         var bestEnd = -1
         var bestScore = 0
         for j in current...hi {
+            guard !words[j].norm.isEmpty else { continue }
             var score = 0
-            while score < tail.count, j - score >= 0,
-                  fuzzyEqual(words[j - score].norm, tail[tail.count - 1 - score]) {
+            var k = j
+            while score < tail.count, k >= 0 {
+                if words[k].norm.isEmpty {
+                    k -= 1
+                    continue
+                }
+                guard fuzzyEqual(words[k].norm, tail[tail.count - 1 - score]) else { break }
                 score += 1
+                k -= 1
             }
             guard score > 0 else { continue }
-            // A single matching word only counts if it is the very next word or the one after;
+            // A single matching word only counts if it is the very next speakable word or the one after;
             // jumping further ahead needs at least two words in a row.
-            let acceptable = score >= 2 || (j - current) <= 1
+            let speakableAhead = words[current..<j].reduce(0) { $0 + ($1.norm.isEmpty ? 0 : 1) }
+            let acceptable = score >= 2 || speakableAhead <= 1
             if acceptable && score > bestScore {
                 bestScore = score
                 bestEnd = j

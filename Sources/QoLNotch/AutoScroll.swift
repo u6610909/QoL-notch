@@ -16,7 +16,8 @@ final class AutoScroller {
     static let defaultSpeed = 140.0
 
     private var work: DispatchWorkItem?
-    var isRunning: Bool { work != nil }
+    private(set) var isPaused = false
+    var isRunning: Bool { work != nil || isPaused }
 
     /// Seconds to stay on `word` before moving on, at `wordsPerMinute`. Pure, so it can be tested.
     static func dwell(on word: Word, next: Word?, wordsPerMinute: Double) -> TimeInterval {
@@ -39,9 +40,24 @@ final class AutoScroller {
         scheduleNext(model, finished: finished)
     }
 
+    /// Temporarily pauses or resumes scrolling without ending the run.
+    func setPaused(_ paused: Bool, model: PrompterModel, finished: @escaping () -> Void) {
+        guard paused != isPaused else { return }
+        if paused {
+            guard work != nil else { return }
+            isPaused = true
+            work?.cancel()
+            work = nil
+        } else {
+            isPaused = false
+            scheduleNext(model, finished: finished)
+        }
+    }
+
     func stop() {
         work?.cancel()
         work = nil
+        isPaused = false
     }
 
     private func scheduleNext(_ model: PrompterModel, finished: @escaping () -> Void) {
@@ -54,9 +70,9 @@ final class AutoScroller {
         let word = words[model.current]
         let next = model.current + 1 < words.count ? words[model.current + 1] : nil
         let item = DispatchWorkItem { [weak self, weak model] in
-            guard let self, let model, self.work != nil else { return }
+            guard let self, let model, self.work != nil, !self.isPaused else { return }
             var position = model.current + 1
-            // Skip tokens with nothing to say (stray punctuation).
+            // Skip tokens with nothing to say (stray punctuation, stage cues).
             while position < words.count, words[position].norm.isEmpty { position += 1 }
             model.jump(to: position)
             self.scheduleNext(model, finished: finished)

@@ -48,6 +48,8 @@ xattr -dr com.apple.quarantine "/Applications/QoL Notch.app"
 - **Import notes:** open a Markdown or Obsidian note (⌘O) and only the speakable text is kept.
 - Click any word to jump to it, or detach the prompter as a free panel you can drag and resize.
 
+- **Stage notes and countdown:** `[pause]` is shown but skipped by Voice Follow, with a 3-2-1 before you start and live time left.
+
 ## The island
 
 The island rests inside the notch and opens when you point at it. Pick up to six tools to sit beside the notch, in your order:
@@ -56,13 +58,16 @@ The island rests inside the notch and opens when you point at it. Pick up to six
 |---|---|
 | **Home** | Music, what's next, weather or system load at a glance |
 | **Now playing** | Works with any app, browser tabs too. Drag the progress bar, skip, shuffle; the cover spins as a vinyl record and colours the glow |
-| **Calendar** | Today and the days ahead |
+| **Calendar** | Today and the days ahead, with a Join button for meeting links |
 | **Camera** | A quick mirror before a call, with a flip button |
 | **Notes** | A quick note, with an optional Touch ID lock |
 | **Timer** | Counts down beside the notch while it rests |
-| **Clipboard** | History that survives restarts, screenshots included |
-| **Shelf** | Drop files on the notch to hold them, then drag them out or AirDrop them |
+| **Clipboard** | Searchable history that survives restarts, screenshots included, with pinning |
+| **Shelf** | Drop files on the notch to hold them, then drag them out, ZIP or AirDrop them |
 | **Apps** | A small launcher |
+| **Shortcuts** | Run your macOS Shortcuts and keep the Mac awake |
+
+Two-finger swipes switch tools and close the island, and scrolling on the notch changes the volume. New in 0.2: see the [guide](docs/GUIDE-0.2.md).
 
 While it rests, the notch speaks up for a moment when something matters: a timer ending, a meeting a minute away, plugging in, low battery, and (if you want) volume and brightness. New screenshots drop out of the notch so you can drag them straight into a chat.
 

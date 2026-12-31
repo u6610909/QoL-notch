@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum IslandTab: String, CaseIterable, Identifiable {
-    case prompter, home, media, calendar, mirror, notes, timer, clipboard, shelf, apps
+    case prompter, home, media, calendar, mirror, notes, timer, clipboard, shelf, apps, shortcuts
     var id: String { rawValue }
     var title: String { rawValue.capitalized }
     var icon: String {
@@ -16,6 +16,7 @@ enum IslandTab: String, CaseIterable, Identifiable {
         case .timer: "timer"
         case .clipboard: "doc.on.clipboard"
         case .apps: "square.grid.3x3"
+        case .shortcuts: "bolt.horizontal.circle"
         }
     }
 }
@@ -67,6 +68,22 @@ final class IslandState: ObservableObject {
     func movePinned(_ tab: IslandTab, by step: Int) {
         guard let index = pinnedTabs.firstIndex(of: tab), pinnedTabs.indices.contains(index + step) else { return }
         pinnedTabs.swapAt(index, index + step)
+    }
+
+    /// Steps the active tab forward (`+1`) or backward (`-1`) within `pinnedTabs`, clamping at both ends.
+    func stepPinnedTab(by step: Int) {
+        guard step != 0, !pinnedTabs.isEmpty else { return }
+        showingMore = false
+        let target: IslandTab
+        if let index = pinnedTabs.firstIndex(of: tab) {
+            target = pinnedTabs[min(max(0, index + step), pinnedTabs.count - 1)]
+        } else {
+            target = (step > 0 ? pinnedTabs.first : pinnedTabs.last) ?? tab
+        }
+        guard target != tab else { return }
+        let alreadyBrowsing = browsing
+        tab = target
+        if !alreadyBrowsing { Haptics.tap() }
     }
 
     private static func savedPins() -> [IslandTab] {

@@ -156,7 +156,7 @@ final class ScreenshotDrop: ObservableObject {
     func copy() {
         guard let item else { return }
         ClipboardModule.shared.copyImage(at: item.url)
-        withAnimation(IslandMotion.confirm) { phase = .copied }
+        withAnimation(reduceMotion ? IslandMotion.reduced : IslandMotion.confirm) { phase = .copied }
         Haptics.tap()
         scheduleDismiss(after: 0.9)
     }
@@ -200,7 +200,13 @@ private struct ScreenshotDropView: View {
                 VStack(spacing: 6) {
                     VStack(spacing: 0) {
                         Rectangle()
-                            .fill(Color.white.opacity(0.45))
+                            .fill(
+                                LinearGradient(
+                                    colors: [Color.white.opacity(0.12), Color.white.opacity(0.55)],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                )
+                            )
                             .frame(width: 1.5, height: ScreenshotDrop.string)
                         thumbnail(item)
                     }
@@ -213,14 +219,25 @@ private struct ScreenshotDropView: View {
                     if hovering && drop.phase == .hanging {
                         Text("Click to copy · drag to use")
                             .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(Color.white.opacity(0.9))
-                            .padding(.horizontal, 7)
+                            .foregroundStyle(Color.white.opacity(0.92))
+                            .padding(.horizontal, 8)
                             .padding(.vertical, 3)
-                            .background(Capsule().fill(Color.black.opacity(0.75)))
+                            .background(Capsule().fill(Color.black.opacity(0.82)))
+                            .overlay(
+                                Capsule().strokeBorder(
+                                    LinearGradient(
+                                        colors: [Color.white.opacity(0.22), Color.white.opacity(0.06)],
+                                        startPoint: .top,
+                                        endPoint: .bottom
+                                    ),
+                                    lineWidth: 0.5
+                                )
+                            )
+                            .shadow(color: .black.opacity(0.35), radius: 6, y: 3)
                             .transition(reduceMotion ? .opacity : .focus(4))
                     }
                 }
-                .animation(reduceMotion ? IslandMotion.reduced : IslandMotion.quick, value: hovering)
+                .animation(reduceMotion ? IslandMotion.reduced : IslandMotion.hover, value: hovering)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -242,13 +259,23 @@ private struct ScreenshotDropView: View {
                     Label("Copied", systemImage: "checkmark")
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(.white)
-                        .transition(.opacity.combined(with: .scale(scale: 0.8)))
+                        .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.8)))
                 }
             }
             .frame(width: item.size.width, height: item.size.height)
             .clipShape(shape)
-            .overlay(shape.strokeBorder(Color.white.opacity(0.22), lineWidth: 0.5))
-            .shadow(color: .black.opacity(0.45), radius: 12, y: 7)
+            .overlay(
+                shape.strokeBorder(
+                    LinearGradient(
+                        colors: [Color.white.opacity(0.34), Color.white.opacity(0.10)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ),
+                    lineWidth: 0.75
+                )
+            )
+            .shadow(color: .black.opacity(0.5), radius: 14, y: 8)
+            .shadow(color: .black.opacity(0.25), radius: 3, y: 2)
             .contentShape(shape)
         }
         .buttonStyle(IslandPressStyle(highlight: false))
